@@ -1,0 +1,19 @@
+# Hooks de GIT da T003 (diferentes dos hooks do Claude Code).
+# Instalar: npm i -D lefthook && npx lefthook install ; e ter o gitleaks disponível.
+pre-commit:
+  parallel: true
+  commands:
+    lint:
+      glob: "*.{ts,tsx,js,jsx}"
+      run: npx eslint --fix {staged_files}
+      stage_fixed: true
+    format:
+      glob: "*.{ts,tsx,js,jsx,json,md}"
+      run: npx prettier --write {staged_files}
+      stage_fixed: true
+    secrets:
+      run: gitleaks protect --staged --redact --no-banner
+pre-push:
+  commands:
+    tests:
+      run: npm test

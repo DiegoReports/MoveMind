@@ -1,0 +1,42 @@
+import type { Session } from '@supabase/supabase-js';
+
+import { supabase } from './client';
+
+/**
+ * T013 — auth por e-mail mínima. Só o necessário para logar e obter uma sessão; a UI de
+ * onboarding (telas de cadastro/login) é outra spec (plan.md §7, spec.md §3).
+ */
+
+export async function signUpWithEmail(email: string, password: string, displayName?: string) {
+  const { data, error } = await supabase.auth.signUp({
+    email,
+    password,
+    options: displayName ? { data: { display_name: displayName } } : undefined,
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function signInWithEmail(email: string, password: string) {
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if (error) throw error;
+  return data;
+}
+
+export async function signOut() {
+  const { error } = await supabase.auth.signOut();
+  if (error) throw error;
+}
+
+export async function getSession(): Promise<Session | null> {
+  const { data, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  return data.session;
+}
+
+export function onAuthStateChange(callback: (session: Session | null) => void) {
+  const {
+    data: { subscription },
+  } = supabase.auth.onAuthStateChange((_event, session) => callback(session));
+  return subscription;
+}

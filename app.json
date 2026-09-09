@@ -32,6 +32,12 @@
           "image": "./assets/images/splash-icon.png",
           "imageWidth": 76
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "O MoveMind usa sua localização durante o treino para calcular distância e ritmo. Ela é compartilhada com amigos apenas enquanto a sessão estiver ativa."
+        }
       ]
     ],
     "experiments": {
