@@ -2,7 +2,14 @@ import { useEffect, useState } from 'react';
 import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import {
+  DEFAULT_SESSION_SETTINGS,
+  getPersistedSessionSettings,
+  type SessionSettings,
+} from '@/features/session/session-settings-storage';
+import { SessionSettingsProvider } from '@/features/session/session-settings-provider';
 import { fontAssets } from '@/theme/fonts';
 import { ThemeProvider } from '@/theme/theme-provider';
 import { defaultThemeId, getPersistedThemeId, type ThemeId } from '@/theme';
@@ -14,6 +21,9 @@ SplashScreen.preventAutoHideAsync();
 export default function RootLayout() {
   const [fontsLoaded, fontError] = useFonts(fontAssets);
   const [initialThemeId, setInitialThemeId] = useState<ThemeId | null>(null);
+  const [initialSessionSettings, setInitialSessionSettings] = useState<SessionSettings | null>(
+    null,
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -27,7 +37,22 @@ export default function RootLayout() {
     };
   }, []);
 
-  const ready = (fontsLoaded || Boolean(fontError)) && initialThemeId !== null;
+  useEffect(() => {
+    let cancelled = false;
+    getPersistedSessionSettings().then((stored) => {
+      if (!cancelled) {
+        setInitialSessionSettings(stored ?? DEFAULT_SESSION_SETTINGS);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const ready =
+    (fontsLoaded || Boolean(fontError)) &&
+    initialThemeId !== null &&
+    initialSessionSettings !== null;
 
   useEffect(() => {
     if (ready) {
@@ -40,13 +65,18 @@ export default function RootLayout() {
   }
 
   return (
-    <ThemeProvider initialThemeId={initialThemeId ?? undefined}>
-      <Stack screenOptions={{ headerShown: false }}>
-        <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="sessao/[id]" />
-        <Stack.Screen name="amigo/[id]" />
-        <Stack.Screen name="resumo/[id]" />
-      </Stack>
-    </ThemeProvider>
+    <SafeAreaProvider>
+      <ThemeProvider initialThemeId={initialThemeId ?? undefined}>
+        <SessionSettingsProvider initialSettings={initialSessionSettings ?? undefined}>
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="(tabs)" />
+            <Stack.Screen name="sessao/[id]" />
+            <Stack.Screen name="amigo/[id]" />
+            <Stack.Screen name="resumo/[id]" />
+            <Stack.Screen name="configuracoes" />
+          </Stack>
+        </SessionSettingsProvider>
+      </ThemeProvider>
+    </SafeAreaProvider>
   );
 }

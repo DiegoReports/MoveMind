@@ -22,12 +22,25 @@ export interface StartMetricsServiceOptions {
   readonly getSessionStatus: () => SessionStatus;
   /** Chamado a cada amostra processada, com as métricas acumuladas até aqui. */
   readonly onMetricsUpdate: (metrics: SessionMetrics) => void;
+  /**
+   * Chamado a cada amostra com o sinal bruto de "parado" (T023 — auto-pausa): decide "quanto
+   * tempo parado" quem consome isto (`use-live-session.ts`), não este serviço. Opcional —
+   * quem não precisa do sinal de auto-pausa (ex.: testes de wiring) simplesmente não passa.
+   */
+  readonly onStillnessChange?: (isStopped: boolean) => void;
   /** Intervalo mínimo entre amostras do GPS, em ms (padrão: 2000). */
   readonly timeIntervalMs?: number;
   /** Distância mínima em metros entre amostras (padrão: 5). */
   readonly distanceIntervalMeters?: number;
   readonly accuracy?: Location.Accuracy;
 }
+
+/**
+ * Abaixo desta velocidade (m/s), a amostra conta como "parado" pra auto-pausa (T023,
+ * plan §5 "ritmo/movimento ≈ 0"). ~0.5 m/s é bem abaixo do passo mais lento de uma caminhada
+ * (~1 m/s), então não confunde "andando devagar" com "parado".
+ */
+export const DEFAULT_STOPPED_SPEED_MPS = 0.5;
 
 /**
  * Pede permissão de localização em primeiro plano e começa a observar a posição do atleta,
@@ -62,6 +75,13 @@ export async function startMetricsService(
         sessionStatus: options.getSessionStatus(),
       });
       options.onMetricsUpdate(getMetrics(buffer));
+
+      // `speed` nulo (GPS sem leitura) é tratado como "parado": na dúvida, mais seguro auto-
+      // pausar (revertida ao voltar a se mover) do que deixar a sessão "ativa" contando tempo
+      // parado de verdade.
+      const speed = location.coords.speed;
+      const isStopped = speed === null || speed < DEFAULT_STOPPED_SPEED_MPS;
+      options.onStillnessChange?.(isStopped);
     },
   );
 

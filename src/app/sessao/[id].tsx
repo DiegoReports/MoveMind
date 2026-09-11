@@ -1,16 +1,35 @@
-// T020 — tela de sessão ao vivo: métricas + controles Pausar/Retomar e Travar.
+// T020 — tela de sessão ao vivo: métricas + controles da sessão.
+// T021 — anel de "segurar para encerrar" (`HoldToConfirmRing`), disponível em `ativa`/
+// `pausada`/`encerrando` (ver `showEndRing` abaixo). Reservado só pra encerrar — destravar usa
+// `HoldToFillButton` (barra retangular, não anel; ver `case 'travada'`).
+// T022 — trava de tela: `registrarInteracao()` reinicia a auto-trava de 30s a cada toque
+// (ver `use-live-session.ts`).
+// Pausar/Retomar viram um único `PlayPauseButton` (toggle de 1 toque, C2 da spec), renderizado
+// fora do `switch` (ver `showPlayPause` abaixo) — controle principal da tela.
+// T023 — lembrete de pausa longa: banner no `case 'pausada'` quando `lembretePausaLongaAtivo`.
+// T024 — limiares vêm de `useSessionSettings()` (Configurações), não mais das constantes
+// default direto: auto-trava/pausa longa vão pro `useLiveSession(...)`, hold vai pro anel e pro
+// `HoldToFillButton` via `durationMs`.
+// T025 — ao alcançar "encerrada", navega pra `resumo/[id]` (stub); a gravação em `sessions`
+// acontece dentro do hook (`useLiveSession`), aqui só se repassa `id`/`atividade` da rota.
 // Toda a lógica (máquina de estados + métricas de GPS) já vem pronta de `useLiveSession()`;
 // esta tela só lê `state`/`metrics` e chama as ações. Nenhum valor visual é hard-coded aqui —
 // tudo vem de `theme.*` (constitution §6), então o mesmo JSX funciona nos dois temas.
-import type { ReactNode } from 'react';
-import { useLocalSearchParams } from 'expo-router';
-import { Pressable, StyleSheet, Text, View, type TextStyle } from 'react-native';
+import { useEffect, type ReactNode } from 'react';
+import { router, useLocalSearchParams } from 'expo-router';
+import { Text, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { HoldToConfirmRing } from '@/components/hold-to-confirm-ring';
+import { HoldToFillButton } from '@/components/hold-to-fill-button';
+import { PlayPauseButton } from '@/components/play-pause-button';
+import { PressableOpacity } from '@/components/pressable-opacity';
 import { ShadowBox } from '@/components/shadow-box';
+import { useSessionSettings } from '@/features/session/session-settings-provider';
 import type { SessionStatus } from '@/features/session/state-machine';
 import { useLiveSession } from '@/features/session/use-live-session';
-import { useTheme } from '@/theme';
-import type { Theme, TypeScaleStyleKey } from '@/theme';
+import { borderWidth, textStyle, useTheme } from '@/theme';
+import type { Theme } from '@/theme';
 
 // --- formatação (pequenas, ficam inline conforme combinado) -----------------------------
 
@@ -41,25 +60,9 @@ function formatPace(paceSecondsPerKm: number | null): string {
 }
 
 // --- helpers theme-aware (nenhuma cor/fonte solta abaixo deste ponto) -------------------
-
-/** Espessura de borda por tema: hairline suave (Minimalista) vs traço grosso (Esportivo,
- * neobrutalismo) — mesma técnica já usada em `(tabs)/index.tsx`, aplicada aqui a todo bloco
- * com borda desta tela para ficar consistente. */
-function borderWidth(theme: Theme): number {
-  return theme.shadows.md.radius === 0 ? 2 : StyleSheet.hairlineWidth;
-}
-
-/** Resolve família/tamanho/altura de linha de um estilo da escala tipográfica do tema ativo —
- * nunca uma fonte/tamanho soltos por tela. Cor fica a cargo de quem chama (varia por contexto). */
-function textStyle(theme: Theme, key: TypeScaleStyleKey): TextStyle {
-  const entry = theme.typography.scale[key];
-  return {
-    fontFamily: theme.typography.fontFamily[entry.role][entry.weight],
-    fontSize: entry.fontSize,
-    lineHeight: entry.lineHeight,
-    letterSpacing: entry.letterSpacing,
-  };
-}
+// `borderWidth`/`textStyle` agora vivem em `@/theme` (T021: o anel de "segurar para
+// encerrar" também precisa deles — única implementação, ver `theme/border-width.ts`/
+// `theme/text-style.ts`).
 
 function assertUnreachable(value: never): never {
   throw new Error(`Estado de sessão não tratado: ${String(value)}`);
@@ -143,11 +146,11 @@ function ActionButton({
 }) {
   const isPrimary = variant === 'primary';
   return (
-    <Pressable
+    <PressableOpacity
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      style={({ pressed }) => ({
+      style={{
         width: '100%',
         // alvo de toque acessível (~48px) — reaproveita o token de espaçamento em vez de um
         // número solto.
@@ -162,8 +165,7 @@ function ActionButton({
         // deliberadamente discreto demais para isso (ver comentário em `theme/colors.ts`),
         // por isso `ink` aqui, não `border`.
         borderColor: theme.colors.ink,
-        opacity: pressed ? 0.85 : 1,
-      })}
+      }}
     >
       <Text
         style={[
@@ -173,18 +175,62 @@ function ActionButton({
       >
         {label}
       </Text>
-    </Pressable>
+    </PressableOpacity>
   );
 }
 
 // --- tela ---------------------------------------------------------------------------------
 
 export default function SessaoScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
+  const { id, atividade } = useLocalSearchParams<{ id: string; atividade?: string }>();
   const { theme } = useTheme();
-  const { state, metrics, metricsError, pausar, retomar, travar, destravar } = useLiveSession();
+  const insets = useSafeAreaInsets();
+  const { settings } = useSessionSettings();
+  const {
+    state,
+    metrics,
+    metricsError,
+    persistError,
+    pausar,
+    retomar,
+    travar,
+    destravar,
+    iniciarEncerramento,
+    cancelarEncerramento,
+    completarEncerramento,
+    registrarInteracao,
+    dispensarLembretePausaLonga,
+  } = useLiveSession({
+    autoTravaTimeoutMs: settings.autoTravaTimeoutMs,
+    pausaLongaLembreteMs: settings.pausaLongaLembreteMs,
+    id,
+    activityType: atividade,
+  });
+
+  // Navega pro Resumo assim que a sessão termina — a gravação em `sessions` (se `atividade`
+  // veio da rota) já foi disparada dentro do hook no mesmo instante; não esperamos ela
+  // terminar pra navegar (constitution: sessão degrada com elegância, treino nunca se perde).
+  useEffect(() => {
+    if (state.status === 'encerrada') {
+      router.replace(`/resumo/${id}`);
+    }
+  }, [state.status, id]);
 
   const palette = statusPalette(theme, state.status);
+  // O anel de "segurar para encerrar" (T021) fica montado nos únicos estados em que o reducer
+  // aceita `ENCERRAR_HOLD_INICIADO`/`..._CANCELADO`/`..._COMPLETO` — `ativa`, `pausada` e
+  // `encerrando` (o estado transitório do próprio hold). Ele é renderizado fora do `switch`
+  // abaixo, numa posição fixa da árvore, de propósito: a transição `ativa`/`pausada` →
+  // `encerrando` acontece no meio do gesto (`onPressIn` já disparou `iniciarEncerramento()`),
+  // e se o anel estivesse dentro de um `case` diferente por estado ele desmontaria e remontaria
+  // nesse instante — perdendo a animação em andamento e cortando o toque. Como `showEndRing`
+  // é `true` nos três estados em sequência, o React mantém a mesma instância do componente.
+  const showEndRing =
+    state.status === 'ativa' || state.status === 'pausada' || state.status === 'encerrando';
+  // Play/pause é toque único (não hold) — não precisa da mesma proteção contra remount a meio
+  // de gesto que o anel de encerrar tem acima; fica fora do switch só por consistência de
+  // layout (controle principal, sempre na mesma posição enquanto ativa/pausada).
+  const showPlayPause = state.status === 'ativa' || state.status === 'pausada';
 
   let controls: ReactNode;
   switch (state.status) {
@@ -199,46 +245,62 @@ export default function SessaoScreen() {
       break;
 
     case 'ativa':
-      controls = (
-        <View style={{ flexDirection: 'row', gap: theme.spacing.md }}>
-          <View style={{ flex: 1 }}>
-            <ActionButton
-              theme={theme}
-              label="Pausar"
-              accessibilityLabel="Pausar sessão"
-              variant="outline"
-              onPress={pausar}
-            />
-          </View>
-          <View style={{ flex: 1 }}>
-            <ActionButton
-              theme={theme}
-              label="Travar"
-              accessibilityLabel="Travar controles da tela"
-              variant="outline"
-              onPress={travar}
-            />
-          </View>
-        </View>
-      );
-      break;
-
-    case 'pausada':
+      // Pausar saiu daqui — virou o `PlayPauseButton` compartilhado (fora do switch, junto do
+      // anel de encerrar). Só "Travar" continua como controle secundário deste estado.
       controls = (
         <ActionButton
           theme={theme}
-          label="Retomar"
-          accessibilityLabel="Retomar sessão"
-          variant="primary"
-          onPress={retomar}
+          label="Travar"
+          accessibilityLabel="Travar controles da tela"
+          variant="outline"
+          onPress={travar}
         />
       );
       break;
 
+    case 'pausada':
+      // T023: lembrete de pausa longa só pergunta "continuar pausado?" — nunca oferece um
+      // atalho de encerrar aqui (regra de segurança nº 1). Quem quiser encerrar já tem o anel
+      // de "segurar para encerrar" visível embaixo (`showEndRing` inclui "pausada"). "Retomar"
+      // saiu daqui — virou o `PlayPauseButton` compartilhado (fora do switch).
+      controls = state.lembretePausaLongaAtivo ? (
+        <View
+          style={{
+            alignItems: 'center',
+            gap: theme.spacing.sm,
+            paddingVertical: theme.spacing.md,
+            paddingHorizontal: theme.spacing.md,
+            borderRadius: theme.radii.md,
+            backgroundColor: theme.colors.surface,
+            borderWidth: borderWidth(theme),
+            borderColor: theme.colors.border,
+          }}
+        >
+          <Text
+            style={[
+              textStyle(theme, 'bodySmall'),
+              { color: theme.colors.ink, textAlign: 'center' },
+            ]}
+          >
+            Pausa longa — ainda por aí? Continue pausado ou segure o anel abaixo para encerrar.
+          </Text>
+          <ActionButton
+            theme={theme}
+            label="Continuar pausado"
+            accessibilityLabel="Continuar pausado e dispensar o lembrete"
+            variant="outline"
+            onPress={dispensarLembretePausaLonga}
+          />
+        </View>
+      ) : null;
+      break;
+
     case 'travada':
-      // Isto é só a transição de estado via toque simples. A trava "de verdade" — bloquear
-      // todos os toques da tela, auto-trava aos 30s e destravar segurando com háptico — é a
-      // T022, uma tarefa futura separada que consome este mesmo `state.status === 'travada'`.
+      // Destravar exige segurar (não toque único) — mesma regra de segurança do anel de
+      // encerrar (constitution §4.6 "destravar também é segurando"), só que com o visual de
+      // preenchimento (`HoldToFillButton`) em vez do anel — reservado só pra encerrar. Sem
+      // estado intermediário "destravando" no reducer (`DESTRAVAR_HOLD_COMPLETO` é atômico),
+      // por isso não passamos `onHoldStart`/`onHoldCancel` (o hook de hold já tem no-op default).
       controls = (
         <View style={{ gap: theme.spacing.md }}>
           <View
@@ -252,24 +314,30 @@ export default function SessaoScreen() {
             }}
           >
             <Text style={[textStyle(theme, 'bodySmall'), { color: theme.colors.ink }]}>
-              Tela travada — toque em Destravar para continuar
+              Tela travada — segure para destravar
             </Text>
           </View>
-          <ActionButton
-            theme={theme}
-            label="Destravar"
-            accessibilityLabel="Destravar tela"
-            variant="primary"
-            onPress={destravar}
+          <HoldToFillButton
+            label="Segure para destravar"
+            accessibilityLabel="Segure para destravar a tela. Soltar antes do fim cancela."
+            durationMs={settings.holdDurationMs}
+            onHoldComplete={destravar}
           />
         </View>
       );
       break;
 
     case 'encerrando':
+      // Nenhum controle extra aqui: o badge de status no topo já mostra "ENCERRANDO…" e o
+      // próprio anel (renderizado abaixo, fora deste `switch`) já comunica visualmente que o
+      // hold está em andamento. Mostrar Pausar/Travar/Retomar nesse instante sugeriria ações
+      // possíveis que o reducer já não aceita mais neste estado.
+      controls = null;
+      break;
+
     case 'encerrada':
-      // Não alcançável a partir desta tela (não há controle de encerrar aqui — T021) — só
-      // defensivo, caso o estado chegue por outro caminho no futuro.
+      // Alcançável de verdade agora (T021: completar o hold leva a `encerrada`). Sem navegação
+      // pra fora desta tela — fora de escopo do T021; só o estado final, textual.
       controls = (
         <Text
           style={[textStyle(theme, 'body'), { color: theme.colors.inkMuted, textAlign: 'center' }]}
@@ -284,14 +352,20 @@ export default function SessaoScreen() {
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: theme.colors.background }}>
+    <View
+      onTouchStart={registrarInteracao}
+      style={{ flex: 1, backgroundColor: theme.colors.background }}
+    >
       <View
         style={{
           flex: 1,
           justifyContent: 'space-between',
           paddingHorizontal: theme.spacing.xl,
           paddingTop: theme.spacing['3xl'],
-          paddingBottom: theme.spacing['2xl'],
+          // Soma o inset da barra de navegação/gestos do Android (edge-to-edge forçado desde o
+          // SDK 57 — sem isso o "Segure para encerrar" fica encoberto pela barra do sistema) ao
+          // padding mínimo do design system.
+          paddingBottom: theme.spacing['2xl'] + insets.bottom,
           gap: theme.spacing.xl,
         }}
       >
@@ -323,6 +397,14 @@ export default function SessaoScreen() {
               style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
             >
               {`Aviso: ${metricsError}`}
+            </Text>
+          ) : null}
+          {persistError ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
+            >
+              {`Aviso: não foi possível salvar a sessão (${persistError})`}
             </Text>
           ) : null}
         </View>
@@ -364,7 +446,28 @@ export default function SessaoScreen() {
           </View>
         </ShadowBox>
 
-        <View style={{ gap: theme.spacing.md }}>{controls}</View>
+        <View style={{ gap: theme.spacing.md }}>
+          {controls}
+          {showPlayPause ? (
+            <View style={{ alignItems: 'center' }}>
+              <PlayPauseButton
+                isPlaying={state.status === 'ativa'}
+                onPress={state.status === 'ativa' ? pausar : retomar}
+                accessibilityLabel={state.status === 'ativa' ? 'Pausar sessão' : 'Retomar sessão'}
+              />
+            </View>
+          ) : null}
+          {showEndRing ? (
+            <HoldToConfirmRing
+              label="Segure para encerrar"
+              accessibilityLabel="Segure para encerrar a sessão. Soltar antes do fim cancela."
+              durationMs={settings.holdDurationMs}
+              onHoldStart={iniciarEncerramento}
+              onHoldCancel={cancelarEncerramento}
+              onHoldComplete={completarEncerramento}
+            />
+          ) : null}
+        </View>
       </View>
     </View>
   );

@@ -14,6 +14,8 @@ export { fontAssets } from './fonts';
 export { ThemeProvider, useTheme } from './theme-provider';
 export type { ThemeContextValue, ThemeProviderProps } from './theme-provider';
 export { getPersistedThemeId, setPersistedThemeId } from './storage';
+export { textStyle } from './text-style';
+export { borderWidth } from './border-width';
 
 export type { Theme, ThemeId } from './tokens';
 export type { ThemeColors } from './colors';

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 
 import type { SessionMetrics } from '@/features/session/metrics-calculator';
 import { startMetricsService, type MetricsServiceHandle } from '@/features/session/metrics-service';
+import { persistSession } from '@/features/session/session-service';
 import {
   createInitialSessionState,
   sessionReducer,
@@ -17,23 +18,73 @@ const METRICAS_INICIAIS: SessionMetrics = {
   paceSecondsPerKm: null,
 };
 
+/**
+ * Tempo de inatividade até a trava automática da tela, em ms. T024 (limiares configuráveis)
+ * vai sobrescrever isso via parâmetro do hook, importando esta constante como valor inicial —
+ * mesmo espírito de `DEFAULT_HOLD_DURATION_MS` em `hold-to-confirm-ring.tsx`.
+ */
+export const DEFAULT_AUTO_TRAVA_TIMEOUT_MS = 30_000;
+
+/** Quanto tempo "parado" (ver `metrics-service.ts#DEFAULT_STOPPED_SPEED_MPS`) até a auto-pausa
+ * (T023, plan §5 "~5-8s"). T024 vai querer tornar isto configurável, mesmo espírito de
+ * `DEFAULT_AUTO_TRAVA_TIMEOUT_MS`. */
+export const DEFAULT_AUTO_PAUSA_TIMEOUT_MS = 6_000;
+
+/** Quanto tempo pausada até o lembrete de pausa longa perguntar se quer encerrar (T023, plan
+ * §5 "10min") — nunca encerra sozinho, só liga a flag `lembretePausaLongaAtivo`. */
+export const DEFAULT_PAUSA_LONGA_LEMBRETE_MS = 600_000;
+
+/** Limiares configuráveis da sessão (T024 — Configurações). Cada campo tem um default (as
+ * constantes `DEFAULT_*` acima) — quem não passa nada continua no mesmo comportamento de
+ * antes de existir a T024. */
+export interface UseLiveSessionOptions {
+  readonly autoTravaTimeoutMs?: number;
+  readonly autoPausaTimeoutMs?: number;
+  readonly pausaLongaLembreteMs?: number;
+  /** Id da sessão (T026 gera no cliente) e modalidade escolhida — sem os dois, T025 não tenta
+   * persistir ao encerrar (plumbing incompleto é no-op seguro, não um erro). */
+  readonly id?: string;
+  readonly activityType?: string;
+}
+
 export interface UseLiveSessionResult {
   readonly state: SessionState;
   readonly metrics: SessionMetrics;
   /** Erro do serviço de métricas (ex.: permissão de localização negada) — best-effort: a
    * sessão em si continua funcionando pelo reducer mesmo sem métricas de GPS. */
   readonly metricsError: string | null;
+  /** Erro ao persistir a sessão em `sessions` (T025) — best-effort: a sessão já terminou
+   * (`state.status === 'encerrada'`) mesmo se a gravação falhar (ex.: sem rede). */
+  readonly persistError: string | null;
   readonly iniciar: () => void;
   readonly pausar: () => void;
   readonly retomar: () => void;
   readonly travar: () => void;
   readonly destravar: () => void;
+  readonly iniciarEncerramento: () => void;
+  readonly cancelarEncerramento: () => void;
+  readonly completarEncerramento: () => void;
+  /** Chamar a cada interação do usuário na tela enquanto a sessão está "ativa" — reinicia a
+   * contagem de inatividade até a trava automática. Fora de "ativa" é no-op seguro. */
+  readonly registrarInteracao: () => void;
+  /** Desliga o lembrete de pausa longa (`state.lembretePausaLongaAtivo`) sem sair de "pausada"
+   * — "continuar pausado", nunca encerra sozinho. */
+  readonly dispensarLembretePausaLonga: () => void;
 }
 
-export function useLiveSession(): UseLiveSessionResult {
+export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSessionResult {
+  const {
+    autoTravaTimeoutMs = DEFAULT_AUTO_TRAVA_TIMEOUT_MS,
+    autoPausaTimeoutMs = DEFAULT_AUTO_PAUSA_TIMEOUT_MS,
+    pausaLongaLembreteMs = DEFAULT_PAUSA_LONGA_LEMBRETE_MS,
+    id,
+    activityType,
+  } = options;
+
   const [state, dispatch] = useReducer(sessionReducer, undefined, createInitialSessionState);
   const [metrics, setMetrics] = useState<SessionMetrics>(METRICAS_INICIAIS);
   const [metricsError, setMetricsError] = useState<string | null>(null);
+  const [persistError, setPersistError] = useState<string | null>(null);
 
   // O callback de localização é assíncrono e roda várias vezes ao longo da vida do
   // componente; sem essa ref, `getSessionStatus` ficaria preso no status do primeiro render.
@@ -42,6 +93,130 @@ export function useLiveSession(): UseLiveSessionResult {
   useEffect(() => {
     statusRef.current = state.status;
   }, [state.status]);
+
+  // Timer de auto-trava (T022): conta inatividade só enquanto "ativa" — reducer é puro e não
+  // tem timers reais (ver comentário no topo de state-machine.ts), então o timer mora aqui.
+  const autoTravaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const limparTimerAutoTrava = useCallback(() => {
+    if (autoTravaTimerRef.current !== null) {
+      clearTimeout(autoTravaTimerRef.current);
+      autoTravaTimerRef.current = null;
+    }
+  }, []);
+
+  const agendarAutoTrava = useCallback(() => {
+    limparTimerAutoTrava();
+    autoTravaTimerRef.current = setTimeout(() => {
+      dispatch({ type: 'AUTO_TRAVA_DISPARADA' });
+    }, autoTravaTimeoutMs);
+  }, [autoTravaTimeoutMs, limparTimerAutoTrava]);
+
+  // Só depende de `state.status` (não de cada toque) — reagenda ao entrar em "ativa" (mount,
+  // RETOMAR, DESTRAVAR_HOLD_COMPLETO) e cancela ao sair. `registrarInteracao` reinicia a
+  // contagem por fora, sem passar por aqui, por isso não precisa entrar nas deps.
+  useEffect(() => {
+    if (state.status !== 'ativa') {
+      limparTimerAutoTrava();
+      return;
+    }
+    agendarAutoTrava();
+    return limparTimerAutoTrava;
+  }, [state.status, agendarAutoTrava, limparTimerAutoTrava]);
+
+  // Ref-based: só reagenda o timeout, não despacha nada — chamar isto não causa re-render
+  // (mesmo padrão de `statusRef` já usado no hook para evitar closures velhas).
+  const registrarInteracao = useCallback(() => {
+    if (statusRef.current === 'ativa') {
+      agendarAutoTrava();
+    }
+  }, [agendarAutoTrava]);
+
+  // Timer de auto-pausa (T023): dispara depois de `DEFAULT_AUTO_PAUSA_TIMEOUT_MS` de "parado"
+  // contínuo. Diferente da auto-trava (que reseta a cada toque), aqui o sinal chega repetido
+  // a cada amostra de GPS (~2s) enquanto o atleta está parado — por isso só a BORDA DE SUBIDA
+  // (primeira amostra "parado" depois de uma "em movimento") agenda o timer; amostras "parado"
+  // repetidas não reiniciam a contagem, senão ela nunca completaria.
+  const autoPausaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const limparTimerAutoPausa = useCallback(() => {
+    if (autoPausaTimerRef.current !== null) {
+      clearTimeout(autoPausaTimerRef.current);
+      autoPausaTimerRef.current = null;
+    }
+  }, []);
+
+  const handleStillnessChange = useCallback(
+    (isStopped: boolean) => {
+      if (statusRef.current !== 'ativa') return;
+
+      if (!isStopped) {
+        limparTimerAutoPausa();
+        return;
+      }
+      if (autoPausaTimerRef.current === null) {
+        autoPausaTimerRef.current = setTimeout(() => {
+          autoPausaTimerRef.current = null;
+          dispatch({ type: 'AUTO_PAUSA_DISPARADA' });
+        }, autoPausaTimeoutMs);
+      }
+    },
+    [autoPausaTimeoutMs, limparTimerAutoPausa],
+  );
+
+  // Rede de segurança: cancela o timer de auto-pausa pendente ao sair de "ativa" por qualquer
+  // outro caminho (pausar/travar/encerrar manuais) e no unmount.
+  useEffect(() => {
+    if (state.status !== 'ativa') {
+      limparTimerAutoPausa();
+    }
+    return limparTimerAutoPausa;
+  }, [state.status, limparTimerAutoPausa]);
+
+  // Timer do lembrete de pausa longa (T023): conta `DEFAULT_PAUSA_LONGA_LEMBRETE_MS` a partir
+  // de quando entra em "pausada" (manual ou auto) — só liga a flag `lembretePausaLongaAtivo`,
+  // nunca encerra sozinho (regra de segurança nº 1). Reagenda ao reentrar em "pausada" e
+  // cancela ao sair (RETOMAR já limpa a flag no reducer).
+  const pausaLongaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const limparTimerPausaLonga = useCallback(() => {
+    if (pausaLongaTimerRef.current !== null) {
+      clearTimeout(pausaLongaTimerRef.current);
+      pausaLongaTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (state.status !== 'pausada') {
+      limparTimerPausaLonga();
+      return;
+    }
+    limparTimerPausaLonga();
+    pausaLongaTimerRef.current = setTimeout(() => {
+      dispatch({ type: 'LEMBRETE_PAUSA_LONGA_DISPARADO' });
+    }, pausaLongaLembreteMs);
+    return limparTimerPausaLonga;
+  }, [state.status, pausaLongaLembreteMs, limparTimerPausaLonga]);
+
+  const dispensarLembretePausaLonga = useCallback(
+    () => dispatch({ type: 'LEMBRETE_PAUSA_LONGA_DISPENSADO' }),
+    [],
+  );
+
+  // Persistência ao encerrar (T025): dispara uma única vez, ao alcançar "encerrada" (estado
+  // terminal do reducer — não tem como voltar nem repetir a transição). Sem `id`/`activityType`
+  // (plumbing incompleto, ex.: hook usado fora do fluxo normal de Início→Sessão) é no-op seguro,
+  // não um erro — a sessão já terminou de qualquer forma.
+  const persistedRef = useRef(false);
+  useEffect(() => {
+    if (state.status !== 'encerrada' || persistedRef.current) return;
+    if (!id || !activityType) return;
+
+    persistedRef.current = true;
+    persistSession({ id, activityType, metrics }).catch((erro: unknown) => {
+      setPersistError(erro instanceof Error ? erro.message : String(erro));
+    });
+  }, [state.status, id, activityType, metrics]);
 
   useEffect(() => {
     dispatch({ type: 'INICIAR' });
@@ -54,6 +229,7 @@ export function useLiveSession(): UseLiveSessionResult {
       onMetricsUpdate: (novasMetricas) => {
         if (!desmontado) setMetrics(novasMetricas);
       },
+      onStillnessChange: handleStillnessChange,
     })
       .then((servicoIniciado) => {
         if (desmontado) {
@@ -72,13 +248,33 @@ export function useLiveSession(): UseLiveSessionResult {
       desmontado = true;
       handle?.stop();
     };
-  }, []);
+    // `handleStillnessChange` é estável (useCallback só depende de `limparTimerAutoPausa`, que
+    // por sua vez tem deps `[]`) — incluí-la aqui não muda o comportamento de "só monta uma vez".
+  }, [handleStillnessChange]);
 
   const iniciar = useCallback(() => dispatch({ type: 'INICIAR' }), []);
   const pausar = useCallback(() => dispatch({ type: 'PAUSAR' }), []);
   const retomar = useCallback(() => dispatch({ type: 'RETOMAR' }), []);
   const travar = useCallback(() => dispatch({ type: 'TRAVAR' }), []);
   const destravar = useCallback(() => dispatch({ type: 'DESTRAVAR_HOLD_COMPLETO' }), []);
+  const iniciarEncerramento = useCallback(() => dispatch({ type: 'ENCERRAR_HOLD_INICIADO' }), []);
+  const cancelarEncerramento = useCallback(() => dispatch({ type: 'ENCERRAR_HOLD_CANCELADO' }), []);
+  const completarEncerramento = useCallback(() => dispatch({ type: 'ENCERRAR_HOLD_COMPLETO' }), []);
 
-  return { state, metrics, metricsError, iniciar, pausar, retomar, travar, destravar };
+  return {
+    state,
+    metrics,
+    metricsError,
+    persistError,
+    iniciar,
+    pausar,
+    retomar,
+    travar,
+    destravar,
+    iniciarEncerramento,
+    cancelarEncerramento,
+    completarEncerramento,
+    registrarInteracao,
+    dispensarLembretePausaLonga,
+  };
 }

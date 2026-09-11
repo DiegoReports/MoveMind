@@ -4,7 +4,7 @@
 import { describe, expect, it, jest } from '@jest/globals';
 
 // Import depois do mock, seguindo o padrão do jest.mock (hoisted) + import dinâmico.
-import { startMetricsService } from '@/features/session/metrics-service';
+import { DEFAULT_STOPPED_SPEED_MPS, startMetricsService } from '@/features/session/metrics-service';
 
 const mockRequestForegroundPermissionsAsync = jest.fn<() => Promise<{ status: string }>>();
 const mockWatchPositionAsync =
@@ -62,5 +62,78 @@ describe('startMetricsService (wiring com expo-location)', () => {
 
     handle.stop();
     expect(mockRemove).toHaveBeenCalledTimes(1);
+  });
+
+  describe('onStillnessChange (T023 — sinal de "parado" pra auto-pausa)', () => {
+    async function montarComCallback() {
+      mockRequestForegroundPermissionsAsync.mockResolvedValueOnce({ status: 'granted' });
+      let callback: ((location: unknown) => void) | undefined;
+      mockWatchPositionAsync.mockImplementationOnce(
+        (_options: unknown, cb: (location: unknown) => void) => {
+          callback = cb;
+          return Promise.resolve({ remove: mockRemove });
+        },
+      );
+
+      const onStillnessChange = jest.fn<(isStopped: boolean) => void>();
+      await startMetricsService({
+        getSessionStatus: () => 'ativa',
+        onMetricsUpdate: jest.fn(),
+        onStillnessChange,
+      });
+
+      expect(callback).toBeDefined();
+      return { callback: callback!, onStillnessChange };
+    }
+
+    it('velocidade abaixo do limiar (DEFAULT_STOPPED_SPEED_MPS) reporta "parado"', async () => {
+      const { callback, onStillnessChange } = await montarComCallback();
+
+      callback({
+        coords: { latitude: 1, longitude: 2, speed: DEFAULT_STOPPED_SPEED_MPS - 0.1 },
+        timestamp: 1000,
+      });
+
+      expect(onStillnessChange).toHaveBeenCalledWith(true);
+    });
+
+    it('velocidade no limiar ou acima reporta "em movimento"', async () => {
+      const { callback, onStillnessChange } = await montarComCallback();
+
+      callback({
+        coords: { latitude: 1, longitude: 2, speed: DEFAULT_STOPPED_SPEED_MPS + 1 },
+        timestamp: 1000,
+      });
+
+      expect(onStillnessChange).toHaveBeenCalledWith(false);
+    });
+
+    it('sem leitura de velocidade do GPS (speed null), trata como "parado" (conservador)', async () => {
+      const { callback, onStillnessChange } = await montarComCallback();
+
+      callback({
+        coords: { latitude: 1, longitude: 2, speed: null },
+        timestamp: 1000,
+      });
+
+      expect(onStillnessChange).toHaveBeenCalledWith(true);
+    });
+
+    it('onStillnessChange é opcional — sem ele, uma amostra não lança erro', async () => {
+      mockRequestForegroundPermissionsAsync.mockResolvedValueOnce({ status: 'granted' });
+      let callback: ((location: unknown) => void) | undefined;
+      mockWatchPositionAsync.mockImplementationOnce(
+        (_options: unknown, cb: (location: unknown) => void) => {
+          callback = cb;
+          return Promise.resolve({ remove: mockRemove });
+        },
+      );
+
+      await startMetricsService({ getSessionStatus: () => 'ativa', onMetricsUpdate: jest.fn() });
+
+      expect(() => {
+        callback?.({ coords: { latitude: 1, longitude: 2, speed: 0 }, timestamp: 1000 });
+      }).not.toThrow();
+    });
   });
 });

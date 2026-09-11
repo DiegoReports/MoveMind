@@ -44,7 +44,7 @@
 
 ### Backend (Supabase, free tier)
 
-- [ ] **T009** 🔒 Criar **projeto Supabase (free)** e a conta; anotar URL e anon key.
+- [x] **T009** 🔒 Criar **projeto Supabase (free)** e a conta; anotar URL e anon key.
       _Feito quando:_ o projeto existe no plano Free.
 - [x] **T010** Configurar cliente `supabase-js` em `src/lib/supabase`, lendo URL/anon key de
       **variáveis de ambiente** (`.env` fora do git; segredos via EAS). _Depende de T009._
@@ -61,7 +61,7 @@
 
 - [x] **T014** [P] Configurar **Jest + React Native Testing Library**.
       _Feito quando:_ um teste trivial roda com `npm test`.
-- [ ] **T015** 🔒 Rodar o app num **Android real** (dev build local ou EAS free) — validação
+- [x] **T015** 🔒 Rodar o app num **Android real** (dev build local ou EAS free) — validação
       começa por Android (§2). _Feito quando:_ o app abre num aparelho Android.
 
 ---
@@ -88,18 +88,18 @@
 
 - [x] **T020** Tela **`sessao/[id]`**: métricas ao vivo + controles **Pausar** e **Travar**,
       nos dois temas. _Depende de T007, T017._ _Feito quando:_ pausar/retomar é 1 toque e reversível.
-- [ ] **T021** **Anel de "segurar para encerrar"** com `react-native-reanimated` (feedback visual;
+- [x] **T021** **Anel de "segurar para encerrar"** com `react-native-reanimated` (feedback visual;
       cancela ao soltar antes de fechar) + háptico. _Depende de T020._ _Feito quando:_ encerra só ao
       completar o hold configurado.
-- [ ] **T022** **Trava de tela**: bloqueia toques, **auto-trava 30s** (configurável), destravar
+- [x] **T022** **Trava de tela**: bloqueia toques, **auto-trava 30s** (configurável), destravar
       **segurando** + háptico. _Depende de T020._ _Feito quando:_ toque comum é ignorado quando travada.
-- [ ] **T023** **Auto-pausa** (ritmo/movimento ≈ 0 por ~5–8s, retoma ao andar) + **lembrete de
+- [x] **T023** **Auto-pausa** (ritmo/movimento ≈ 0 por ~5–8s, retoma ao andar) + **lembrete de
       pausa longa 10min** (pergunta se quer encerrar; nunca encerra sozinho). _Depende de T017, T019._
-- [ ] **T024** [P] **Configurações mínimas** para os limiares (auto-trava, pausa longa, tempo de
+- [x] **T024** [P] **Configurações mínimas** para os limiares (auto-trava, pausa longa, tempo de
       hold). _Depende de T007._ _Feito quando:_ alterar um limiar muda o comportamento na sessão.
-- [ ] **T025** **Persistir a sessão** em `sessions` ao encerrar e **transição para `resumo/[id]`**
+- [x] **T025** **Persistir a sessão** em `sessions` ao encerrar e **transição para `resumo/[id]`**
       (stub do Resumo). _Depende de T017, T011._ _Feito quando:_ encerrar grava a linha e navega.
-- [ ] **T026** **Início mínima**: escolher modalidade e **Iniciar treino** → `sessao/[id]`
+- [x] **T026** **Início mínima**: escolher modalidade e **Iniciar treino** → `sessao/[id]`
       (só o necessário para iniciar; feed/presença ficam para P2). _Depende de T020._
 
 ### Fechamento da fase

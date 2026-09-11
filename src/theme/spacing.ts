@@ -6,7 +6,7 @@
  * por tema. Base 4px (múltiplos de 4, com `sm`/`lg` alinhados a 8/16 por serem os mais usados).
  */
 export type SpacingKey =
-  'none' | 'xxs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl';
+  'none' | 'xxs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl' | '4xl' | '5xl' | '6xl' | '7xl';
 
 export type ThemeSpacing = Record<SpacingKey, number>;
 
@@ -23,4 +23,5 @@ export const spacing: ThemeSpacing = {
   '4xl': 40,
   '5xl': 48,
   '6xl': 64,
+  '7xl': 88,
 } as const;
