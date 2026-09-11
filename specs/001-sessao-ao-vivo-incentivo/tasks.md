@@ -104,7 +104,7 @@
 
 ### Fechamento da fase
 
-- [ ] **T027** **Checkpoint humano P1**: rodar em Android real, revisar as travas de segurança na
+- [x] **T027** **Checkpoint humano P1**: rodar em Android real, revisar as travas de segurança na
       prática (pausar/encerrar/travar/auto-pausa) e conferir cobertura de testes do núcleo.
 
 ---
