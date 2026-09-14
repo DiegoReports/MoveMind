@@ -143,10 +143,13 @@
       paralelo. _Depende de T028._ _Feito quando:_ dá para pedir/aceitar amizade e ver a lista.
 - [ ] **T032** [P] **"Treinando agora"** na Início (`(tabs)/index.tsx`) — lista de amigos ativos
       (nome + modalidade), toque leva para `amigo/[id]`. _Depende de T030._
-- [ ] **T033** **Broadcast de `metrics`/`state`** no canal `session:{sessionId}` de dentro de
+- [x] **T033** **Broadcast de `metrics`/`state`** no canal `session:{sessionId}` de dentro de
       `use-live-session.ts` (a cada atualização de métricas e a cada mudança de status).
       Intervalo de broadcast é decisão de task (equilibrar latência × cota do free tier —
-      sugestão: mesmo intervalo do GPS, 1–2s). _Depende de T030 (mesmo arquivo)._
+      sugestão: mesmo intervalo do GPS, 1–2s). _Depende de T030 (mesmo arquivo)._ _Feito
+      quando:_ canal assina assim que a sessão tem `id`, transmite status/métricas atuais ao
+      assinar e a cada mudança (inclusive fora de "ativa", para quem assiste ver todas as
+      transições), best-effort (não derruba a sessão em erro), `stop()` no unmount.
 - [ ] **T034** Tela **`amigo/[id].tsx`** (hoje stub): assina o canal da sessão ativa do amigo,
       mostra nome/modalidade/métricas ao vivo (spec C11), reflete quando ele encerra. _Depende
       de T033, T031._
@@ -167,17 +170,17 @@
       quando chegam quase juntos; insert em `incentives` + broadcast andam juntos. _Depende de
       T017._
 - [ ] **T037** [P] `src/features/incentives/incentive-service.ts` — `sendIncentive({sessionId,
-    recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão ativa +
+  recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão ativa +
       amizade) + broadcast no canal `session:{sessionId}` evento `incentive`. Módulo isolado —
       pode ser construído em paralelo com P2 inteiro. _Depende de T036._
 - [ ] **T038** Hook de recepção — assina evento `incentive` na própria sessão, aplica frescor,
       enfileira por timestamp, expõe a fila para a UI consumir. _Depende de T037, T033 (mesmo
       arquivo `use-live-session.ts`)._
 - [ ] **T039** [P] **#Bora!** — botão de 1 toque em `amigo/[id].tsx` → `sendIncentive({type:
-    'bora'})`; recepção: `expo-speech.speak("Bora " + meuNomeDeTorcida + "!")` (nome do
+  'bora'})`; recepção: `expo-speech.speak("Bora " + meuNomeDeTorcida + "!")` (nome do
       PRÓPRIO perfil, nunca trafega) + háptico. _Feito quando:_ chega e toca com o nome certo.
 - [ ] **T040** [P] **Sons** — seleção de Frase/Efeito em `amigo/[id].tsx` → `sendIncentive({type:
-    'som', soundId})`; recepção toca o asset local por id (`expo-audio`). 🔒 **Depende dos
+  'som', soundId})`; recepção toca o asset local por id (`expo-audio`). 🔒 **Depende dos
       assets de som reais + licença de uso comercial (Diego fornece — plan §10.7)** — pode ir
       com 1–2 sons placeholder livres enquanto isso não chega, para não travar o resto.
 - [ ] **T041** [P] **Voz** — "Gravar" (≤10s, `expo-audio`) em `amigo/[id].tsx`, trata permissão

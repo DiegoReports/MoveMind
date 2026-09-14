@@ -6,6 +6,10 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { startPresenceBroadcast } from '@/features/presence/presence-service';
 import type { SessionMetrics } from '@/features/session/metrics-calculator';
 import { startMetricsService, type MetricsServiceHandle } from '@/features/session/metrics-service';
+import {
+  startSessionBroadcast,
+  type SessionBroadcastHandle,
+} from '@/features/session/session-broadcast-service';
 import { persistSession } from '@/features/session/session-service';
 import {
   createInitialSessionState,
@@ -94,6 +98,14 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
   useEffect(() => {
     statusRef.current = state.status;
   }, [state.status]);
+
+  // Mesmo motivo do `statusRef` acima, mas para `metrics` — usado pelo broadcast da sessão
+  // (T033) para mandar a leitura atual assim que o canal termina de assinar (a assinatura é
+  // assíncrona; sem isso, uma métrica/status que mudou enquanto o canal ainda assinava se perderia).
+  const metricsRef = useRef(metrics);
+  useEffect(() => {
+    metricsRef.current = metrics;
+  }, [metrics]);
 
   // Timer de auto-trava (T022): conta inatividade só enquanto "ativa" — reducer é puro e não
   // tem timers reais (ver comentário no topo de state-machine.ts), então o timer mora aqui.
@@ -245,6 +257,48 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
       void handle?.stop();
     };
   }, [state.status, id, activityType]);
+
+  // Broadcast de métricas/estado no canal da sessão (T033): diferente da presença (só existe
+  // em "ativa"), quem assiste (T034, `amigo/[id].tsx`) precisa ver TODAS as transições — plan
+  // §3.1, evento `state` "atleta → inscritos (ativo/pausado/encerrado)" — então o canal fica de
+  // pé pela vida inteira do hook a partir do momento em que há `id`, não só enquanto "ativa".
+  const sessionBroadcastRef = useRef<SessionBroadcastHandle | null>(null);
+
+  useEffect(() => {
+    if (!id) return;
+
+    let cancelado = false;
+
+    startSessionBroadcast(id)
+      .then((iniciado) => {
+        if (cancelado) {
+          void iniciado.stop();
+          return;
+        }
+        sessionBroadcastRef.current = iniciado;
+        // Assinar é assíncrono — manda o status/métricas atuais assim que o canal fica pronto,
+        // senão uma transição que já aconteceu enquanto o canal ainda assinava se perderia.
+        iniciado.sendState(statusRef.current);
+        iniciado.sendMetrics(metricsRef.current);
+      })
+      .catch(() => {
+        // Best-effort — mesmo espírito da presença: falhar aqui não trava o treino do atleta.
+      });
+
+    return () => {
+      cancelado = true;
+      void sessionBroadcastRef.current?.stop();
+      sessionBroadcastRef.current = null;
+    };
+  }, [id]);
+
+  useEffect(() => {
+    sessionBroadcastRef.current?.sendState(state.status);
+  }, [state.status]);
+
+  useEffect(() => {
+    sessionBroadcastRef.current?.sendMetrics(metrics);
+  }, [metrics]);
 
   useEffect(() => {
     dispatch({ type: 'INICIAR' });

@@ -15,6 +15,7 @@ import type {
   PresenceBroadcastHandle,
   PresencePayload,
 } from '@/features/presence/presence-service';
+import type { SessionBroadcastHandle } from '@/features/session/session-broadcast-service';
 
 import {
   DEFAULT_AUTO_PAUSA_TIMEOUT_MS,
@@ -43,6 +44,12 @@ jest.mock('@/features/presence/presence-service', () => ({
   startPresenceBroadcast: (payload: PresencePayload) => mockStartPresenceBroadcast(payload),
 }));
 
+const mockStartSessionBroadcast = jest.fn<(sessionId: string) => Promise<SessionBroadcastHandle>>();
+
+jest.mock('@/features/session/session-broadcast-service', () => ({
+  startSessionBroadcast: (sessionId: string) => mockStartSessionBroadcast(sessionId),
+}));
+
 function metricsHandle(stop: () => void = jest.fn()): MetricsServiceHandle {
   return { stop };
 }
@@ -51,6 +58,17 @@ function presenceHandle(
   stop: () => Promise<void> = jest.fn<() => Promise<void>>(),
 ): PresenceBroadcastHandle {
   return { stop };
+}
+
+function sessionBroadcastHandle(
+  overrides: Partial<SessionBroadcastHandle> = {},
+): SessionBroadcastHandle {
+  return {
+    sendMetrics: jest.fn(),
+    sendState: jest.fn(),
+    stop: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    ...overrides,
+  };
 }
 
 describe('useLiveSession', () => {
@@ -62,6 +80,8 @@ describe('useLiveSession', () => {
     mockPersistSession.mockResolvedValue(undefined);
     mockStartPresenceBroadcast.mockReset();
     mockStartPresenceBroadcast.mockResolvedValue(presenceHandle());
+    mockStartSessionBroadcast.mockReset();
+    mockStartSessionBroadcast.mockResolvedValue(sessionBroadcastHandle());
   });
 
   it('ao montar, inicia a sessão (iniciando → ativa)', async () => {
@@ -802,6 +822,126 @@ describe('useLiveSession', () => {
       await unmount();
 
       await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    });
+  });
+
+  describe('broadcast de métricas/estado (T033)', () => {
+    it('assina o canal da sessão assim que o id existe', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+
+      await waitFor(() => {
+        expect(mockStartSessionBroadcast).toHaveBeenCalledWith('session-1');
+      });
+    });
+
+    it('sem id, não assina o canal da sessão (plumbing incompleto é no-op seguro)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession());
+
+      expect(mockStartSessionBroadcast).not.toHaveBeenCalled();
+    });
+
+    it('ao assinar, transmite o status e as métricas atuais', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const handle = sessionBroadcastHandle();
+      mockStartSessionBroadcast.mockResolvedValueOnce(handle);
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+
+      await waitFor(() => expect(handle.sendState).toHaveBeenCalledWith('ativa'));
+      expect(handle.sendMetrics).toHaveBeenCalledWith({
+        distanceMeters: 0,
+        durationSeconds: 0,
+        paceSecondsPerKm: null,
+      });
+    });
+
+    it('transmite o novo status a cada mudança (inclusive fora de "ativa")', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const handle = sessionBroadcastHandle();
+      mockStartSessionBroadcast.mockResolvedValueOnce(handle);
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(handle.sendState).toHaveBeenCalledWith('ativa'));
+
+      await act(async () => {
+        result.current.pausar();
+      });
+
+      await waitFor(() => expect(handle.sendState).toHaveBeenCalledWith('pausada'));
+    });
+
+    it('transmite novas métricas a cada atualização', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const handle = sessionBroadcastHandle();
+      mockStartSessionBroadcast.mockResolvedValueOnce(handle);
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+      const options = mockStartMetricsService.mock.calls[0]?.[0];
+
+      const novasMetricas: SessionMetrics = {
+        distanceMeters: 250,
+        durationSeconds: 120,
+        paceSecondsPerKm: 480,
+      };
+      await act(async () => {
+        options?.onMetricsUpdate(novasMetricas);
+      });
+
+      await waitFor(() => expect(handle.sendMetrics).toHaveBeenCalledWith(novasMetricas));
+    });
+
+    it('erro ao assinar o canal da sessão não derruba a sessão (best-effort)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockStartSessionBroadcast.mockRejectedValueOnce(new Error('sem rede'));
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+      expect(result.current.state.status).toBe('ativa');
+    });
+
+    it('no unmount, para de transmitir (stop) o canal da sessão', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const handle = sessionBroadcastHandle();
+      mockStartSessionBroadcast.mockResolvedValueOnce(handle);
+
+      const { unmount } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+
+      await unmount();
+
+      await waitFor(() => expect(handle.stop).toHaveBeenCalledTimes(1));
+    });
+
+    it('se desmontar antes do canal assinar, chama stop() assim que ele assinar (não vaza)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const handle = sessionBroadcastHandle();
+      let resolveStart: ((handle: SessionBroadcastHandle) => void) | undefined;
+      mockStartSessionBroadcast.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+      );
+
+      const { unmount } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await unmount();
+
+      resolveStart?.(handle);
+
+      await waitFor(() => expect(handle.stop).toHaveBeenCalledTimes(1));
     });
   });
 });
