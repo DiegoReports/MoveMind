@@ -3,6 +3,7 @@
 // métricas"). Nenhuma UI aqui: quem consome isso (T020) só chama as ações e lê `state`/`metrics`.
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 
+import { startPresenceBroadcast } from '@/features/presence/presence-service';
 import type { SessionMetrics } from '@/features/session/metrics-calculator';
 import { startMetricsService, type MetricsServiceHandle } from '@/features/session/metrics-service';
 import { persistSession } from '@/features/session/session-service';
@@ -217,6 +218,33 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
       setPersistError(erro instanceof Error ? erro.message : String(erro));
     });
   }, [state.status, id, activityType, metrics]);
+
+  // Presença "treinando agora" (T030): transmite só enquanto "ativa", com id/activityType
+  // prontos. Best-effort — diferente de métricas (nunca perdidas), presença é só a lista de
+  // "quem está treinando agora" dos amigos; falhar não afeta o treino em si.
+  useEffect(() => {
+    if (state.status !== 'ativa' || !id || !activityType) return;
+
+    let cancelado = false;
+    let handle: { stop: () => Promise<void> } | null = null;
+
+    startPresenceBroadcast({ activityType, sessionId: id })
+      .then((iniciado) => {
+        if (cancelado) {
+          void iniciado.stop();
+          return;
+        }
+        handle = iniciado;
+      })
+      .catch(() => {
+        // Best-effort — sem retry/erro exposto (ver comentário acima).
+      });
+
+    return () => {
+      cancelado = true;
+      void handle?.stop();
+    };
+  }, [state.status, id, activityType]);
 
   useEffect(() => {
     dispatch({ type: 'INICIAR' });

@@ -1,10 +1,12 @@
-# Tasks 001 — Sessão ao vivo + Incentivo (P0 + P1)
+# Tasks 001 — Sessão ao vivo + Incentivo (P0–P4)
 
-- **Versão:** 0.1.0 (rascunho)
-- **Data:** 2026-09-02
+- **Versão:** 0.2.0
+- **Data:** 2026-09-11
 - **Plan base:** 001 v0.1.0 · **Constituição:** v2.2.0
-- **Cobertura desta rodada:** **P0 (Fundação)** e **P1 (Minha sessão, sem realtime).**
-  P2–P4 (presença, sessão do amigo, incentivos, resiliência) virão em rodadas seguintes.
+- **Cobertura:** **P0 (Fundação)** e **P1 (Minha sessão, sem realtime)** concluídos e validados
+  em Android real. Esta versão adiciona **P2 (Presença + sessão do amigo), P3 (Incentivos) e
+  P4 (Resiliência + acabamento)** — realtime via Supabase, arquitetura já desenhada em
+  `plan.md §3`.
 
 **Convenções**
 
@@ -109,11 +111,114 @@
 
 ---
 
+## Pré-requisito para P2–P4
+
+- [x] **T028** **Autenticação mínima**: tela de login/cadastro por e-mail (usa
+      `signInWithEmail`/`signUpWithEmail` já prontos em `src/lib/supabase/auth.ts`, T013) + gate
+      de sessão no `_layout.tsx` raiz (sem sessão → tela de login). Só o essencial para logar —
+      o resto do Onboarding (wizard de perfil, avatar, etc.) continua sendo spec própria, mesmo
+      espírito da "Início mínima" (T026). _Feito quando:_ dá para logar/cadastrar pelo app e as
+      abas só aparecem autenticado.
+
+---
+
+## P2 — Presença + sessão do amigo (realtime)
+
+> Arquitetura de canais já desenhada em `plan.md §3` (`presence:friends`, `session:{id}` com
+> eventos `metrics`/`state`/`incentive`). RLS de `sessions`/`friendships` já cobre "amigo vê,
+> estranho não vê" desde a T012 — falta só o client-side.
+
+- [x] **T029** **Testes do serviço de presença** (TDD): entrar/sair do canal de presença ao
+      iniciar/encerrar sessão; lista de "quem está treinando agora" a partir de eventos
+      mockados. _Depende de T017._
+- [x] **T030** Implementar `src/features/presence/` (Supabase Realtime Presence) + ligar em
+      `use-live-session.ts` (`track()` ao entrar em `ativa`, `untrack()` ao encerrar/desmontar).
+      **Decisão de arquitetura a fechar aqui:** canal único `presence:friends` exige Realtime
+      Authorization (RLS em `realtime.messages`) para não vazar presença a quem não é amigo;
+      alternativa mais simples e recomendada (custo-zero/complexidade baixa): um canal por
+      amizade (`presence:user:{friendId}`), já que o cliente sabe quem são os amigos via
+      `friendships`. _Depende de T029._ _Feito quando:_ T029 verde.
+- [x] **T031** [P] **Tela de Amigos mínima** (`(tabs)/amigos.tsx`, hoje stub): listar amizades
+      aceitas, pedir amizade por e-mail, aceitar pedido. Sem dependência de T029/T030 — roda em
+      paralelo. _Depende de T028._ _Feito quando:_ dá para pedir/aceitar amizade e ver a lista.
+- [ ] **T032** [P] **"Treinando agora"** na Início (`(tabs)/index.tsx`) — lista de amigos ativos
+      (nome + modalidade), toque leva para `amigo/[id]`. _Depende de T030._
+- [ ] **T033** **Broadcast de `metrics`/`state`** no canal `session:{sessionId}` de dentro de
+      `use-live-session.ts` (a cada atualização de métricas e a cada mudança de status).
+      Intervalo de broadcast é decisão de task (equilibrar latência × cota do free tier —
+      sugestão: mesmo intervalo do GPS, 1–2s). _Depende de T030 (mesmo arquivo)._
+- [ ] **T034** Tela **`amigo/[id].tsx`** (hoje stub): assina o canal da sessão ativa do amigo,
+      mostra nome/modalidade/métricas ao vivo (spec C11), reflete quando ele encerra. _Depende
+      de T033, T031._
+- [ ] **T035** 🔒 **Checkpoint humano P2**: 2 contas reais em 2 aparelhos (ou 1 aparelho + 2
+      sessões alternando login), amizade aceita, A treina, B vê "treinando agora" e entra na
+      sessão de A vendo as métricas ao vivo.
+
+---
+
+## P3 — Incentivos
+
+> Os 3 tipos (spec §3/constitution §3): **Voz** (gravar ≤10s), **Sons** (Frases + Efeitos
+> empacotados) e **#Bora!** (voz de IA on-device, 1 toque). Tabela `incentives` + RLS ("só
+> insere em sessão ativa entre amigos") já prontas desde T011/T012.
+
+- [ ] **T036** **Testes do serviço de incentivos** (TDD): monta payload por tipo; janela de
+      frescor (~5s, descarta incentivo mais velho — plan §2.1); fila/ordenação por timestamp
+      quando chegam quase juntos; insert em `incentives` + broadcast andam juntos. _Depende de
+      T017._
+- [ ] **T037** [P] `src/features/incentives/incentive-service.ts` — `sendIncentive({sessionId,
+    recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão ativa +
+      amizade) + broadcast no canal `session:{sessionId}` evento `incentive`. Módulo isolado —
+      pode ser construído em paralelo com P2 inteiro. _Depende de T036._
+- [ ] **T038** Hook de recepção — assina evento `incentive` na própria sessão, aplica frescor,
+      enfileira por timestamp, expõe a fila para a UI consumir. _Depende de T037, T033 (mesmo
+      arquivo `use-live-session.ts`)._
+- [ ] **T039** [P] **#Bora!** — botão de 1 toque em `amigo/[id].tsx` → `sendIncentive({type:
+    'bora'})`; recepção: `expo-speech.speak("Bora " + meuNomeDeTorcida + "!")` (nome do
+      PRÓPRIO perfil, nunca trafega) + háptico. _Feito quando:_ chega e toca com o nome certo.
+- [ ] **T040** [P] **Sons** — seleção de Frase/Efeito em `amigo/[id].tsx` → `sendIncentive({type:
+    'som', soundId})`; recepção toca o asset local por id (`expo-audio`). 🔒 **Depende dos
+      assets de som reais + licença de uso comercial (Diego fornece — plan §10.7)** — pode ir
+      com 1–2 sons placeholder livres enquanto isso não chega, para não travar o resto.
+- [ ] **T041** [P] **Voz** — "Gravar" (≤10s, `expo-audio`) em `amigo/[id].tsx`, trata permissão
+      de microfone negada sem travar as outras formas (spec C14), upload para o bucket
+      `voice-incentives` (já existe) → `sendIncentive({type:'voz', url})`; recepção baixa e toca.
+- [ ] **T042** **UI de recepção** em `sessao/[id].tsx` — destaque ("@fulano mandou incentivo"),
+      contador "N nesta sessão", feed da sessão. _Depende de T038._
+- [ ] **T043** 🔒 **Checkpoint humano P3**: os 3 tipos de incentivo entre 2 aparelhos reais; tela
+      travada recebendo em áudio (spec C10); permissão de microfone negada não trava #Bora!/Sons.
+
+---
+
+## P4 — Resiliência + acabamento
+
+- [ ] **T044** **Buffer/reconciliação ao reconectar** (rede caiu e voltou) — presença e canal de
+      sessão se reinscrevem; ressincroniza estado que pode ter sido perdido (ex.: reler
+      `sessions.state` via query normal ao voltar). _Depende de T030, T033, T038._
+- [ ] **T045** [P] **Casos de borda**: amigo encerra enquanto sou espectador; incentivo em
+      trânsito para sessão já encerrada (RLS já bloqueia o insert — garantir que o client não
+      trava esperando); fan-out de vários torcedores ao mesmo tempo (Realtime já suporta
+      nativamente — só validar).
+- [ ] **T046** 🔒 **Checkpoint humano P4**: 2+ aparelhos Android reais, modo avião ligando/
+      desligando durante o treino — métricas não se perdem, UI se recupera com elegância.
+      iPhone real (mais adiante, constitution §2.5) para validar #Bora!/áudio em modo
+      silencioso do iOS.
+
+---
+
 ## Notas
 
-- **Não incluídos aqui (próximas rodadas):** presença "treinando agora", sessão do amigo,
-  os três incentivos (#Bora!/Sons/Voz), entrega em tempo real, resiliência de rede — são P2–P4.
 - **Custo zero:** nenhuma tarefa exige serviço pago. As únicas etapas com cadastro (T009) e
-  dispositivo (T015) são manuais suas e permanecem no free tier.
+  dispositivo (T015) são manuais suas e permanecem no free tier. Supabase Realtime (P2–P4)
+  continua dentro do free tier (200 conexões, 2M msgs/mês) — vigiar a cota do intervalo de
+  broadcast de métricas (T033).
+- **Assets externos:** os sons de incentivo (T040) precisam de arquivos com licença de uso
+  comercial — fornecidos/aprovados pelo Diego, não gerados pelo agente.
 - **Ordem geral:** T001→T004 (base) · T005–T008 (tema) · T009–T013 (Supabase) · T014–T015 (infra)
-  · depois P1 em TDD (T016→T027).
+  · P1 em TDD (T016→T027) · T028 (auth mínima) · P2–P4 (T029–T046).
+- **Paralelização em P2–P4:** T028 (auth) e T031 (Amigos) são isoladas, rodam em paralelo com
+  tudo. T029→T030→T033→T038 convergem em `use-live-session.ts` — sequenciais entre si; depois de
+  T030, T032 e T034 rodam em paralelo (arquivos diferentes). T037 (serviço de incentivos) é
+  módulo isolado, dá para construir em paralelo com P2 inteiro. Dentro de P3, T039/T040/T041
+  (#Bora!/Sons/Voz) são módulos independentes entre si — só a integração final em
+  `amigo/[id].tsx`/`sessao/[id].tsx` precisa ser coordenada. T044–T046 (P4) ficam por último.

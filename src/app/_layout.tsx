@@ -4,6 +4,7 @@ import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
+import { useAuthSession } from '@/features/auth/use-auth-session';
 import {
   DEFAULT_SESSION_SETTINGS,
   getPersistedSessionSettings,
@@ -24,6 +25,7 @@ export default function RootLayout() {
   const [initialSessionSettings, setInitialSessionSettings] = useState<SessionSettings | null>(
     null,
   );
+  const { session } = useAuthSession();
 
   useEffect(() => {
     let cancelled = false;
@@ -52,7 +54,8 @@ export default function RootLayout() {
   const ready =
     (fontsLoaded || Boolean(fontError)) &&
     initialThemeId !== null &&
-    initialSessionSettings !== null;
+    initialSessionSettings !== null &&
+    session !== undefined;
 
   useEffect(() => {
     if (ready) {
@@ -69,11 +72,16 @@ export default function RootLayout() {
       <ThemeProvider initialThemeId={initialThemeId ?? undefined}>
         <SessionSettingsProvider initialSettings={initialSessionSettings ?? undefined}>
           <Stack screenOptions={{ headerShown: false }}>
-            <Stack.Screen name="(tabs)" />
-            <Stack.Screen name="sessao/[id]" />
-            <Stack.Screen name="amigo/[id]" />
-            <Stack.Screen name="resumo/[id]" />
-            <Stack.Screen name="configuracoes" />
+            <Stack.Protected guard={session !== null}>
+              <Stack.Screen name="(tabs)" />
+              <Stack.Screen name="sessao/[id]" />
+              <Stack.Screen name="amigo/[id]" />
+              <Stack.Screen name="resumo/[id]" />
+              <Stack.Screen name="configuracoes" />
+            </Stack.Protected>
+            <Stack.Protected guard={session === null}>
+              <Stack.Screen name="login" />
+            </Stack.Protected>
           </Stack>
         </SessionSettingsProvider>
       </ThemeProvider>

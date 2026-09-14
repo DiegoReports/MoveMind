@@ -11,6 +11,10 @@ import type {
   StartMetricsServiceOptions,
 } from '@/features/session/metrics-service';
 import type { PersistSessionInput } from '@/features/session/session-service';
+import type {
+  PresenceBroadcastHandle,
+  PresencePayload,
+} from '@/features/presence/presence-service';
 
 import {
   DEFAULT_AUTO_PAUSA_TIMEOUT_MS,
@@ -32,7 +36,20 @@ jest.mock('@/features/session/session-service', () => ({
   persistSession: (input: PersistSessionInput) => mockPersistSession(input),
 }));
 
+const mockStartPresenceBroadcast =
+  jest.fn<(payload: PresencePayload) => Promise<PresenceBroadcastHandle>>();
+
+jest.mock('@/features/presence/presence-service', () => ({
+  startPresenceBroadcast: (payload: PresencePayload) => mockStartPresenceBroadcast(payload),
+}));
+
 function metricsHandle(stop: () => void = jest.fn()): MetricsServiceHandle {
+  return { stop };
+}
+
+function presenceHandle(
+  stop: () => Promise<void> = jest.fn<() => Promise<void>>(),
+): PresenceBroadcastHandle {
   return { stop };
 }
 
@@ -43,6 +60,8 @@ describe('useLiveSession', () => {
     mockStartMetricsService.mockReset();
     mockPersistSession.mockReset();
     mockPersistSession.mockResolvedValue(undefined);
+    mockStartPresenceBroadcast.mockReset();
+    mockStartPresenceBroadcast.mockResolvedValue(presenceHandle());
   });
 
   it('ao montar, inicia a sessão (iniciando → ativa)', async () => {
@@ -698,6 +717,91 @@ describe('useLiveSession', () => {
         expect(result.current.persistError).toBe('falha ao gravar a sessão');
       });
       expect(result.current.state.status).toBe('encerrada');
+    });
+  });
+
+  describe('presença "treinando agora" (T030)', () => {
+    it('transmite presença ao entrar em "ativa", com id/activityType prontos', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+
+      await waitFor(() => {
+        expect(mockStartPresenceBroadcast).toHaveBeenCalledWith({
+          activityType: 'corrida',
+          sessionId: 'session-1',
+        });
+      });
+    });
+
+    it('sem id ou activityType, não transmite presença (plumbing incompleto é no-op seguro)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession());
+
+      expect(mockStartPresenceBroadcast).not.toHaveBeenCalled();
+    });
+
+    it('para de transmitir (stop) ao sair de "ativa"', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const stop = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      mockStartPresenceBroadcast.mockResolvedValueOnce(presenceHandle(stop));
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartPresenceBroadcast).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        result.current.pausar();
+      });
+
+      await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+    });
+
+    it('retomar depois de pausar transmite presença de novo', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartPresenceBroadcast).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        result.current.pausar();
+      });
+      await act(async () => {
+        result.current.retomar();
+      });
+
+      await waitFor(() => expect(mockStartPresenceBroadcast).toHaveBeenCalledTimes(2));
+    });
+
+    it('erro ao transmitir presença não derruba a sessão (best-effort)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockStartPresenceBroadcast.mockRejectedValueOnce(new Error('sem rede'));
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+
+      await waitFor(() => expect(mockStartPresenceBroadcast).toHaveBeenCalledTimes(1));
+      expect(result.current.state.status).toBe('ativa');
+    });
+
+    it('no unmount enquanto ativa, para de transmitir presença', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const stop = jest.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      mockStartPresenceBroadcast.mockResolvedValueOnce(presenceHandle(stop));
+
+      const { unmount } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartPresenceBroadcast).toHaveBeenCalledTimes(1));
+
+      await unmount();
+
+      await waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
     });
   });
 });

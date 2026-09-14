@@ -1,0 +1,251 @@
+// T029 — testes do serviço de presença (plan §3.1 "treinando agora"). `@/lib/supabase` é
+// mockado por inteiro: o canal Realtime real (`RealtimeChannel`) não roda fora de um app de
+// verdade. Decisão de arquitetura (ver tasks.md T030): um canal POR AMIZADE
+// (`presence:user:{id}`), não um `presence:friends` único — evita precisar de Realtime
+// Authorization (RLS em `realtime.messages`) pra não vazar presença a quem não é amigo.
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { waitFor } from '@testing-library/react-native';
+
+import {
+  presenceChannelName,
+  startPresenceBroadcast,
+  watchFriendPresence,
+  watchFriendsPresence,
+} from '@/features/presence/presence-service';
+
+type SubscribeCallback = (status: string) => void;
+type PresenceEventCallback = () => void;
+
+interface MockChannel {
+  on: ReturnType<typeof jest.fn>;
+  subscribe: ReturnType<typeof jest.fn>;
+  track: ReturnType<typeof jest.fn>;
+  untrack: ReturnType<typeof jest.fn>;
+  presenceState: ReturnType<typeof jest.fn>;
+  _subscribeCallback?: SubscribeCallback;
+  _presenceSyncCallback?: PresenceEventCallback;
+}
+
+function createMockChannel(): MockChannel {
+  const channel: MockChannel = {
+    on: jest.fn((_type: string, _filter: unknown, callback: PresenceEventCallback) => {
+      channel._presenceSyncCallback = callback;
+      return channel;
+    }),
+    subscribe: jest.fn((callback?: SubscribeCallback) => {
+      channel._subscribeCallback = callback;
+      return channel;
+    }),
+    track: jest.fn(() => Promise.resolve('ok')),
+    untrack: jest.fn(() => Promise.resolve('ok')),
+    presenceState: jest.fn(() => ({})),
+  };
+  return channel;
+}
+
+const mockChannelFn = jest.fn<(topic: string, options?: unknown) => MockChannel>();
+const mockRemoveChannel = jest.fn<(channel: unknown) => Promise<'ok'>>();
+const mockGetUser =
+  jest.fn<() => Promise<{ data: { user: { id: string } | null }; error: Error | null }>>();
+
+jest.mock('@/lib/supabase', () => ({
+  supabase: {
+    channel: (topic: string, options?: unknown) => mockChannelFn(topic, options),
+    removeChannel: (channel: unknown) => mockRemoveChannel(channel),
+    auth: { getUser: () => mockGetUser() },
+  },
+}));
+
+describe('presenceChannelName', () => {
+  it('gera um nome de canal por usuário, não um canal único compartilhado', () => {
+    expect(presenceChannelName('user-1')).toBe('presence:user:user-1');
+    expect(presenceChannelName('user-2')).toBe('presence:user:user-2');
+  });
+});
+
+describe('startPresenceBroadcast', () => {
+  let channel: MockChannel;
+
+  beforeEach(() => {
+    channel = createMockChannel();
+    mockChannelFn.mockReset().mockReturnValue(channel);
+    mockRemoveChannel.mockReset().mockResolvedValue('ok');
+    mockGetUser.mockReset();
+  });
+
+  it('lança um erro claro se não houver usuário autenticado (sem assinar canal nenhum)', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: null }, error: null });
+
+    await expect(
+      startPresenceBroadcast({ activityType: 'corrida', sessionId: 'session-1' }),
+    ).rejects.toThrow(/autenticado/i);
+
+    expect(mockChannelFn).not.toHaveBeenCalled();
+  });
+
+  it('assina o canal do próprio usuário e faz track() do payload ao conectar', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: { id: 'user-1' } }, error: null });
+
+    const promise = startPresenceBroadcast({ activityType: 'corrida', sessionId: 'session-1' });
+
+    // `getUser()` resolve numa microtask antes do `channel.subscribe()` de verdade acontecer —
+    // espera o callback existir antes de simular o servidor confirmando a inscrição.
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await promise;
+
+    expect(mockChannelFn).toHaveBeenCalledWith(
+      'presence:user:user-1',
+      expect.objectContaining({ config: expect.objectContaining({ presence: { key: 'user-1' } }) }),
+    );
+    expect(channel.track).toHaveBeenCalledWith({ activityType: 'corrida', sessionId: 'session-1' });
+  });
+
+  it('rejeita se o canal falhar ao assinar (CHANNEL_ERROR)', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: { id: 'user-1' } }, error: null });
+
+    const promise = startPresenceBroadcast({ activityType: 'corrida', sessionId: 'session-1' });
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('CHANNEL_ERROR');
+
+    await expect(promise).rejects.toThrow();
+    expect(channel.track).not.toHaveBeenCalled();
+  });
+
+  it('stop() faz untrack() e remove o canal', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: { id: 'user-1' } }, error: null });
+
+    const promise = startPresenceBroadcast({ activityType: 'corrida', sessionId: 'session-1' });
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    const handle = await promise;
+
+    await handle.stop();
+
+    expect(channel.untrack).toHaveBeenCalledTimes(1);
+    expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
+  });
+});
+
+describe('watchFriendPresence', () => {
+  let channel: MockChannel;
+
+  beforeEach(() => {
+    channel = createMockChannel();
+    mockChannelFn.mockReset().mockReturnValue(channel);
+    mockRemoveChannel.mockReset().mockResolvedValue('ok');
+  });
+
+  it('assina o canal do amigo (não o próprio) com presence habilitada', () => {
+    watchFriendPresence('friend-1', jest.fn());
+
+    expect(mockChannelFn).toHaveBeenCalledWith(
+      'presence:user:friend-1',
+      expect.objectContaining({ config: expect.objectContaining({ presence: { enabled: true } }) }),
+    );
+    expect(channel.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('chama onChange com o payload quando o sync de presença reporta alguém tracked', () => {
+    const onChange = jest.fn();
+    watchFriendPresence('friend-1', onChange);
+
+    channel.presenceState.mockReturnValueOnce({
+      'friend-1': [{ activityType: 'bike', sessionId: 'session-9' }],
+    });
+    channel._presenceSyncCallback?.();
+
+    expect(onChange).toHaveBeenCalledWith({ activityType: 'bike', sessionId: 'session-9' });
+  });
+
+  it('chama onChange com null quando o sync reporta presença vazia (amigo saiu)', () => {
+    const onChange = jest.fn();
+    watchFriendPresence('friend-1', onChange);
+
+    channel.presenceState.mockReturnValueOnce({});
+    channel._presenceSyncCallback?.();
+
+    expect(onChange).toHaveBeenCalledWith(null);
+  });
+
+  it('stop() remove o canal (sem precisar de untrack — quem observa não fez track)', () => {
+    const handle = watchFriendPresence('friend-1', jest.fn());
+
+    handle.stop();
+
+    expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
+    expect(channel.untrack).not.toHaveBeenCalled();
+  });
+});
+
+describe('watchFriendsPresence', () => {
+  const channels = new Map<string, MockChannel>();
+
+  beforeEach(() => {
+    channels.clear();
+    mockRemoveChannel.mockReset().mockResolvedValue('ok');
+    mockChannelFn.mockReset().mockImplementation((topic: string) => {
+      const channel = createMockChannel();
+      channels.set(topic, channel);
+      return channel;
+    });
+  });
+
+  it('observa cada amigo da lista e agrega quem está ativo num Map', () => {
+    const onChange = jest.fn();
+    watchFriendsPresence(['friend-1', 'friend-2'], onChange);
+
+    channels.get('presence:user:friend-1')?.presenceState.mockReturnValueOnce({
+      'friend-1': [{ activityType: 'corrida', sessionId: 's1' }],
+    });
+    channels.get('presence:user:friend-1')?._presenceSyncCallback?.();
+
+    expect(onChange).toHaveBeenLastCalledWith(
+      new Map([['friend-1', { activityType: 'corrida', sessionId: 's1' }]]),
+    );
+
+    channels.get('presence:user:friend-2')?.presenceState.mockReturnValueOnce({
+      'friend-2': [{ activityType: 'bike', sessionId: 's2' }],
+    });
+    channels.get('presence:user:friend-2')?._presenceSyncCallback?.();
+
+    expect(onChange).toHaveBeenLastCalledWith(
+      new Map([
+        ['friend-1', { activityType: 'corrida', sessionId: 's1' }],
+        ['friend-2', { activityType: 'bike', sessionId: 's2' }],
+      ]),
+    );
+  });
+
+  it('remove um amigo do Map quando ele para de estar presente', () => {
+    const onChange = jest.fn();
+    watchFriendsPresence(['friend-1'], onChange);
+
+    const channel = channels.get('presence:user:friend-1')!;
+    channel.presenceState.mockReturnValueOnce({
+      'friend-1': [{ activityType: 'corrida', sessionId: 's1' }],
+    });
+    channel._presenceSyncCallback?.();
+    expect(onChange).toHaveBeenLastCalledWith(
+      new Map([['friend-1', { activityType: 'corrida', sessionId: 's1' }]]),
+    );
+
+    channel.presenceState.mockReturnValueOnce({});
+    channel._presenceSyncCallback?.();
+    expect(onChange).toHaveBeenLastCalledWith(new Map());
+  });
+
+  it('stop() encerra a observação de todos os amigos', () => {
+    const handle = watchFriendsPresence(['friend-1', 'friend-2'], jest.fn());
+
+    handle.stop();
+
+    expect(mockRemoveChannel).toHaveBeenCalledWith(channels.get('presence:user:friend-1'));
+    expect(mockRemoveChannel).toHaveBeenCalledWith(channels.get('presence:user:friend-2'));
+  });
+
+  it('lista vazia não assina canal nenhum', () => {
+    watchFriendsPresence([], jest.fn());
+    expect(mockChannelFn).not.toHaveBeenCalled();
+  });
+});
