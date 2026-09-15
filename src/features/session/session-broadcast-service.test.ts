@@ -7,14 +7,18 @@ import { waitFor } from '@testing-library/react-native';
 import {
   sessionChannelName,
   startSessionBroadcast,
+  watchSessionBroadcast,
 } from '@/features/session/session-broadcast-service';
 
 type SubscribeCallback = (status: string) => void;
+type BroadcastEventCallback = (message: { payload: unknown }) => void;
 
 interface MockChannel {
   subscribe: ReturnType<typeof jest.fn>;
   send: ReturnType<typeof jest.fn>;
+  on: ReturnType<typeof jest.fn>;
   _subscribeCallback?: SubscribeCallback;
+  _broadcastHandlers: Map<string, BroadcastEventCallback>;
 }
 
 function createMockChannel(): MockChannel {
@@ -24,6 +28,11 @@ function createMockChannel(): MockChannel {
       return channel;
     }),
     send: jest.fn(() => Promise.resolve('ok')),
+    on: jest.fn((_type: string, filter: { event: string }, callback: BroadcastEventCallback) => {
+      channel._broadcastHandlers.set(filter.event, callback);
+      return channel;
+    }),
+    _broadcastHandlers: new Map(),
   };
   return channel;
 }
@@ -108,6 +117,50 @@ describe('startSessionBroadcast', () => {
     const handle = await promise;
 
     await handle.stop();
+
+    expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
+  });
+});
+
+describe('watchSessionBroadcast', () => {
+  let channel: MockChannel;
+
+  beforeEach(() => {
+    channel = createMockChannel();
+    mockChannelFn.mockReset().mockReturnValue(channel);
+    mockRemoveChannel.mockReset().mockResolvedValue('ok');
+  });
+
+  it('assina o canal da sessão (mesmo nome de `startSessionBroadcast`) sem esperar SUBSCRIBED', () => {
+    watchSessionBroadcast('session-1', { onMetrics: jest.fn(), onState: jest.fn() });
+
+    expect(mockChannelFn).toHaveBeenCalledWith('session:session-1', undefined);
+    expect(channel.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('chama onMetrics quando chega um broadcast do evento "metrics"', () => {
+    const onMetrics = jest.fn();
+    watchSessionBroadcast('session-1', { onMetrics, onState: jest.fn() });
+
+    const metrics = { distanceMeters: 100, durationSeconds: 60, paceSecondsPerKm: 600 };
+    channel._broadcastHandlers.get('metrics')?.({ payload: metrics });
+
+    expect(onMetrics).toHaveBeenCalledWith(metrics);
+  });
+
+  it('chama onState quando chega um broadcast do evento "state"', () => {
+    const onState = jest.fn();
+    watchSessionBroadcast('session-1', { onMetrics: jest.fn(), onState });
+
+    channel._broadcastHandlers.get('state')?.({ payload: { status: 'pausada' } });
+
+    expect(onState).toHaveBeenCalledWith('pausada');
+  });
+
+  it('stop() remove o canal', () => {
+    const handle = watchSessionBroadcast('session-1', { onMetrics: jest.fn(), onState: jest.fn() });
+
+    handle.stop();
 
     expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
   });

@@ -152,9 +152,11 @@
       quando:_ canal assina assim que a sessão tem `id`, transmite status/métricas atuais ao
       assinar e a cada mudança (inclusive fora de "ativa", para quem assiste ver todas as
       transições), best-effort (não derruba a sessão em erro), `stop()` no unmount.
-- [ ] **T034** Tela **`amigo/[id].tsx`** (hoje stub): assina o canal da sessão ativa do amigo,
+- [x] **T034** Tela **`amigo/[id].tsx`** (hoje stub): assina o canal da sessão ativa do amigo,
       mostra nome/modalidade/métricas ao vivo (spec C11), reflete quando ele encerra. _Depende
-      de T033, T031._
+      de T033, T031._ _Feito quando:_ `useFriendSession` descobre a sessão do amigo via presença
+      (T030) e assina o canal dela (T033); a tela mostra nome/modalidade/duração/distância/ritmo
+      ao vivo e o rótulo de estado reflete toda transição, inclusive "Encerrada".
 - [ ] **T035** 🔒 **Checkpoint humano P2**: 2 contas reais em 2 aparelhos (ou 1 aparelho + 2
       sessões alternando login), amizade aceita, A treina, B vê "treinando agora" e entra na
       sessão de A vendo as métricas ao vivo.

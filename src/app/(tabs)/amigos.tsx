@@ -2,8 +2,9 @@
 // ainda não escrita — ver a nota de descoberta em `friendship-service.ts`), aceitar pedidos
 // recebidos e ver a lista de amigos aceitos.
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, RefreshControl, ScrollView, Text, TextInput, View } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 
 import { PressableOpacity } from '@/components/pressable-opacity';
 import { useAuthSession } from '@/features/auth/use-auth-session';
@@ -136,6 +137,22 @@ export default function AmigosScreen() {
       cancelado = true;
     };
   }, [carregar]);
+
+  // A tela não tem realtime próprio (RLS de `friendships` já limita quem vê o quê, mas não há
+  // canal assinado aqui) — sem isso, um pedido aceito do OUTRO lado (quem enviou) só aparecia
+  // depois de sair e voltar pra aba manualmente (relatado em teste manual: precisou de F5 na
+  // versão web). Refetch silencioso (sem mexer no spinner de `carregando`) toda vez que a aba
+  // ganha foco de novo — pula a primeira chamada porque o efeito de montagem acima já cobre ela.
+  const primeiraExecucaoRef = useRef(true);
+  useFocusEffect(
+    useCallback(() => {
+      if (primeiraExecucaoRef.current) {
+        primeiraExecucaoRef.current = false;
+        return;
+      }
+      void carregar();
+    }, [carregar]),
+  );
 
   async function handleAtualizar() {
     setAtualizando(true);

@@ -6,8 +6,8 @@ import * as Crypto from 'expo-crypto';
 import { router } from 'expo-router';
 import { Text, View } from 'react-native';
 
-import { ModalityPicker } from '@/components/modality-picker';
-import type { ActivityType, ModalityOption } from '@/components/modality-picker';
+import { MODALIDADE_LABELS, MODALIDADES, ModalityPicker } from '@/components/modality-picker';
+import type { ActivityType } from '@/components/modality-picker';
 import { PressableOpacity } from '@/components/pressable-opacity';
 import { useAuthSession } from '@/features/auth/use-auth-session';
 import { listAcceptedFriendships } from '@/features/friends/friendship-service';
@@ -15,24 +15,6 @@ import type { FriendshipParticipant } from '@/features/friends/friendship-servic
 import { useFriendsPresence } from '@/features/presence/use-friends-presence';
 import { borderWidth, textStyle, useTheme } from '@/theme';
 import type { Theme, ThemeId } from '@/theme';
-
-/** Rótulos em português; valores batendo exatamente com o check constraint de
- * `sessions.activity_type` (`supabase/migrations/20260904220523_init_schema.sql`). */
-const MODALIDADES: readonly ModalityOption[] = [
-  { value: 'corrida', label: 'Corrida' },
-  { value: 'bike', label: 'Bike' },
-  { value: 'trilha', label: 'Trilha' },
-  { value: 'caminhada', label: 'Caminhada' },
-  { value: 'musculacao', label: 'Musculação' },
-  { value: 'natacao', label: 'Natação' },
-] as const;
-
-/** Rótulo em português por `activityType` — a presença (`PresencePayload`) só carrega o valor
- * cru do banco; sem entrada correspondente (modalidade nova, ainda sem rótulo aqui) cai pro
- * próprio valor em vez de esconder a linha. */
-const MODALIDADE_LABELS = new Map<string, string>(
-  MODALIDADES.map((modalidade) => [modalidade.value, modalidade.label]),
-);
 
 type AmigoTreinandoAgora = FriendshipParticipant & {
   readonly activityType: string;

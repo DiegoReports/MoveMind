@@ -114,6 +114,14 @@ export async function requestFriendship(userId: string, friendId: string): Promi
   if (error) throw error;
 }
 
+/** Nome do amigo pelo id (T034, `amigo/[id].tsx`) — mesma RLS/fallback de `displayName` acima:
+ * `null` quando o perfil ainda não é legível (não deveria acontecer aqui, já que só se chega
+ * nesta tela por um amigo ACEITO, mas o chamador trata como "sem nome" por segurança mesmo assim). */
+export async function getFriendDisplayName(friendId: string): Promise<string | null> {
+  const names = await fetchDisplayNames([friendId]);
+  return names.get(friendId) ?? null;
+}
+
 /** Aceita um pedido recebido — RLS (`friendships_update_recipient_accepts`) só permite ao
  * `friend_id` da linha, e só transiciona para `status='aceito'`. */
 export async function acceptFriendship(friendshipId: string): Promise<void> {
