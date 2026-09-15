@@ -36,7 +36,9 @@ interface ParticipantRow {
   otherUserId: string;
 }
 
-async function fetchDisplayNames(userIds: readonly string[]): Promise<Map<string, string>> {
+/** Exportada para T042 (`sessao/[id].tsx`) resolver o nome de quem mandou um incentivo —
+ * reaproveita a mesma query/RLS em vez de duplicá-la. */
+export async function fetchDisplayNames(userIds: readonly string[]): Promise<Map<string, string>> {
   if (userIds.length === 0) return new Map();
 
   const { data, error } = await supabase

@@ -1,14 +1,27 @@
 // T034 — sessão de um amigo (spec C11): assina a presença + o canal da sessão dele
 // (`useFriendSession`, que por baixo usa `watchFriendPresence` de T030 e
-// `watchSessionBroadcast` de T033) e mostra nome/modalidade/métricas ao vivo. Enviar incentivo
-// (#Bora!/Sons/Voz) é T039–T041 — esta tela só mostra o que está acontecendo com o amigo.
+// `watchSessionBroadcast` de T033) e mostra nome/modalidade/métricas ao vivo.
+// T039/T040/T041 — envio de incentivo (spec C12/C13/C14): #Bora! (1 toque), Sons (Frase/
+// Efeito) e Voz (gravar ≤10s) → `sendIncentive(...)`. UI confirma na hora (otimista, sem
+// esperar a rede) — mesmo espírito de "entrega ≤1s p95, best-effort" do plan §2.1; só aparece
+// com a sessão do amigo ATIVA (RLS já bloqueia no servidor pra qualquer outro estado — isto
+// aqui é só UX, não é a camada de segurança).
 import { useEffect, useState } from 'react';
+import * as Linking from 'expo-linking';
 import { useLocalSearchParams } from 'expo-router';
 import { ActivityIndicator, Text, View } from 'react-native';
 
+import { ActionButton } from '@/components/action-button';
 import { MODALIDADE_LABELS } from '@/components/modality-picker';
 import { ShadowBox } from '@/components/shadow-box';
+import { SoundPicker } from '@/components/sound-picker';
 import { getFriendDisplayName } from '@/features/friends/friendship-service';
+import { sendIncentive } from '@/features/incentives/incentive-service';
+import {
+  MAX_VOICE_RECORDING_SECONDS,
+  useVoiceRecorder,
+} from '@/features/incentives/voice-recorder';
+import { uploadVoiceIncentive } from '@/features/incentives/voice-upload-service';
 import type { SessionStatus } from '@/features/session/state-machine';
 import { useFriendSession } from '@/features/session/use-friend-session';
 import { borderWidth, textStyle, useTheme } from '@/theme';
@@ -72,6 +85,90 @@ function MetricStat({ theme, label, value }: { theme: Theme; label: string; valu
   );
 }
 
+// T041 — controle de gravação de Voz (spec C14): grava ≤10s (`useVoiceRecorder`, auto-stop
+// embutido), sobe pro Storage e envia assim que para de gravar. Permissão de microfone negada
+// vira um estado PRÓPRIO (`status === 'permission-denied'`) que só desabilita este controle —
+// #Bora!/Sons continuam funcionando (ver `use-voice-recorder.ts`).
+function VoiceRecorderControl({
+  sessionId,
+  recipientId,
+  onSent,
+}: {
+  sessionId: string;
+  recipientId: string;
+  onSent: (label: string) => void;
+}) {
+  const { theme } = useTheme();
+  const { status, elapsedSeconds, uri, errorMessage, start, stop } = useVoiceRecorder();
+  const [enviando, setEnviando] = useState(false);
+
+  useEffect(() => {
+    if (status !== 'stopped' || !uri) return;
+    let cancelado = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- dispara um upload assíncrono ao detectar uma nova gravação pronta (`uri` mudou); "enviando" precisa refletir isso já na primeira render após o efeito rodar, mesmo padrão de `carregar()` em amigos.tsx.
+    setEnviando(true);
+    uploadVoiceIncentive({ sessionId, localUri: uri })
+      .then((path) => sendIncentive({ sessionId, recipientId, type: 'voz', url: path }))
+      .then(() => {
+        if (!cancelado) onSent('Você mandou uma voz agora');
+      })
+      .catch(() => {
+        // Best-effort/otimista — mesmo espírito dos outros handlers desta tela (ver
+        // `handleEnviarBora`).
+      })
+      .finally(() => {
+        if (!cancelado) setEnviando(false);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [status, uri, sessionId, recipientId, onSent]);
+
+  if (status === 'permission-denied') {
+    return (
+      <View style={{ gap: theme.spacing.sm }}>
+        <Text style={[textStyle(theme, 'bodySmall'), { color: theme.colors.inkMuted }]}>
+          Permissão de microfone negada — ative para gravar um incentivo de voz.
+        </Text>
+        <ActionButton
+          label="Ativar nas Configurações"
+          accessibilityLabel="Abrir as configurações do app para ativar o microfone"
+          variant="outline"
+          onPress={() => void Linking.openSettings()}
+        />
+      </View>
+    );
+  }
+
+  if (status === 'recording') {
+    return (
+      <ActionButton
+        label={`Parar e enviar (${elapsedSeconds}s/${MAX_VOICE_RECORDING_SECONDS}s)`}
+        accessibilityLabel="Parar a gravação e enviar o incentivo de voz"
+        variant="outline"
+        onPress={() => void stop()}
+      />
+    );
+  }
+
+  return (
+    <View style={{ gap: theme.spacing.xs }}>
+      <ActionButton
+        label={enviando ? 'Enviando…' : 'Gravar voz'}
+        accessibilityLabel="Gravar um incentivo de voz de até 10 segundos"
+        variant="outline"
+        disabled={enviando}
+        onPress={() => void start()}
+      />
+      {status === 'error' && errorMessage ? (
+        <Text style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}>
+          {`Não foi possível gravar: ${errorMessage}`}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 // --- tela -----------------------------------------------------------------------------------
 
 export default function AmigoScreen() {
@@ -99,6 +196,26 @@ export default function AmigoScreen() {
   const modalidadeLabel = activityType
     ? (MODALIDADE_LABELS.get(activityType) ?? activityType)
     : null;
+
+  const [envioFeedback, setEnvioFeedback] = useState<string | null>(null);
+
+  function handleEnviarBora() {
+    if (!sessionId) return;
+    setEnvioFeedback('Você mandou #Bora! agora');
+    sendIncentive({ sessionId, recipientId: friendId, type: 'bora' }).catch(() => {
+      // Best-effort/otimista (comentário acima) — se a rede cair no meio do caminho o amigo
+      // simplesmente não recebe; não desfazemos a confirmação já mostrada, mesmo espírito do
+      // broadcast de métricas (T033) tolerando perder eventos.
+    });
+  }
+
+  function handleEnviarSom(soundId: string) {
+    if (!sessionId) return;
+    setEnvioFeedback('Você mandou um som agora');
+    sendIncentive({ sessionId, recipientId: friendId, type: 'som', soundId }).catch(() => {
+      // Best-effort/otimista — mesmo espírito de handleEnviarBora acima.
+    });
+  }
 
   return (
     <View
@@ -195,6 +312,34 @@ export default function AmigoScreen() {
               />
             </View>
           </ShadowBox>
+
+          {status === 'ativa' ? (
+            <View style={{ gap: theme.spacing.sm }}>
+              <Text style={[textStyle(theme, 'caption'), { color: theme.colors.inkMuted }]}>
+                MANDAR INCENTIVO
+              </Text>
+              <ActionButton
+                label="#Bora!"
+                accessibilityLabel={`Mandar #Bora! para ${titulo}`}
+                variant="primary"
+                onPress={handleEnviarBora}
+              />
+              <SoundPicker onSelect={handleEnviarSom} />
+              <VoiceRecorderControl
+                sessionId={sessionId}
+                recipientId={friendId}
+                onSent={setEnvioFeedback}
+              />
+              {envioFeedback ? (
+                <Text
+                  accessibilityLiveRegion="polite"
+                  style={[textStyle(theme, 'bodySmall'), { color: theme.colors.inkMuted }]}
+                >
+                  {envioFeedback}
+                </Text>
+              ) : null}
+            </View>
+          ) : null}
         </>
       )}
     </View>

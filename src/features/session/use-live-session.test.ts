@@ -15,7 +15,10 @@ import type {
   PresenceBroadcastHandle,
   PresencePayload,
 } from '@/features/presence/presence-service';
-import type { SessionBroadcastHandle } from '@/features/session/session-broadcast-service';
+import type {
+  SessionBroadcastHandle,
+  StartSessionBroadcastEvents,
+} from '@/features/session/session-broadcast-service';
 
 import {
   DEFAULT_AUTO_PAUSA_TIMEOUT_MS,
@@ -44,10 +47,24 @@ jest.mock('@/features/presence/presence-service', () => ({
   startPresenceBroadcast: (payload: PresencePayload) => mockStartPresenceBroadcast(payload),
 }));
 
-const mockStartSessionBroadcast = jest.fn<(sessionId: string) => Promise<SessionBroadcastHandle>>();
+const mockStartSessionBroadcast =
+  jest.fn<
+    (sessionId: string, events?: StartSessionBroadcastEvents) => Promise<SessionBroadcastHandle>
+  >();
 
 jest.mock('@/features/session/session-broadcast-service', () => ({
-  startSessionBroadcast: (sessionId: string) => mockStartSessionBroadcast(sessionId),
+  startSessionBroadcast: (sessionId: string, events?: StartSessionBroadcastEvents) =>
+    mockStartSessionBroadcast(sessionId, events),
+}));
+
+/** T038 + defesa em profundidade pós-revisão de segurança: `onIncentive` só enfileira um
+ * payload cujo `recipientId` bate com o usuário autenticado — por isso os testes de recepção
+ * de incentivos abaixo usam `recipientId: 'athlete-1'`, o mesmo id resolvido aqui. */
+const mockGetUser =
+  jest.fn<() => Promise<{ data: { user: { id: string } | null }; error: Error | null }>>();
+
+jest.mock('@/lib/supabase', () => ({
+  supabase: { auth: { getUser: () => mockGetUser() } },
 }));
 
 function metricsHandle(stop: () => void = jest.fn()): MetricsServiceHandle {
@@ -82,6 +99,8 @@ describe('useLiveSession', () => {
     mockStartPresenceBroadcast.mockResolvedValue(presenceHandle());
     mockStartSessionBroadcast.mockReset();
     mockStartSessionBroadcast.mockResolvedValue(sessionBroadcastHandle());
+    mockGetUser.mockReset();
+    mockGetUser.mockResolvedValue({ data: { user: { id: 'athlete-1' } }, error: null });
   });
 
   it('ao montar, inicia a sessão (iniciando → ativa)', async () => {
@@ -832,7 +851,10 @@ describe('useLiveSession', () => {
       await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
 
       await waitFor(() => {
-        expect(mockStartSessionBroadcast).toHaveBeenCalledWith('session-1');
+        expect(mockStartSessionBroadcast).toHaveBeenCalledWith(
+          'session-1',
+          expect.objectContaining({ onIncentive: expect.any(Function) }),
+        );
       });
     });
 
@@ -942,6 +964,107 @@ describe('useLiveSession', () => {
       resolveStart?.(handle);
 
       await waitFor(() => expect(handle.stop).toHaveBeenCalledTimes(1));
+    });
+  });
+
+  describe('recepção de incentivos (T038)', () => {
+    it('estado inicial da fila de incentivos: sem current, contador zerado', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+
+      expect(result.current.incentiveQueue.current).toBeNull();
+      expect(result.current.incentiveQueue.totalReceivedThisSession).toBe(0);
+    });
+
+    it('um evento `incentive` fresco recebido no canal vira `incentiveQueue.current`', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+      const events = mockStartSessionBroadcast.mock.calls[0]?.[1];
+
+      await act(async () => {
+        events?.onIncentive?.({
+          incentiveId: 'inc-1',
+          senderId: 'friend-1',
+          recipientId: 'athlete-1',
+          type: 'bora',
+          sentAt: new Date().toISOString(),
+        });
+      });
+
+      expect(result.current.incentiveQueue.current).toEqual(
+        expect.objectContaining({ incentiveId: 'inc-1', type: 'bora' }),
+      );
+      expect(result.current.incentiveQueue.totalReceivedThisSession).toBe(1);
+    });
+
+    it('notifyIncentivePlaybackFinished() promove o próximo item da fila', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+      const events = mockStartSessionBroadcast.mock.calls[0]?.[1];
+
+      const now = Date.now();
+      await act(async () => {
+        events?.onIncentive?.({
+          incentiveId: 'inc-1',
+          senderId: 'friend-1',
+          recipientId: 'athlete-1',
+          type: 'bora',
+          sentAt: new Date(now).toISOString(),
+        });
+        events?.onIncentive?.({
+          incentiveId: 'inc-2',
+          senderId: 'friend-2',
+          recipientId: 'athlete-1',
+          type: 'bora',
+          sentAt: new Date(now + 100).toISOString(),
+        });
+      });
+      expect(result.current.incentiveQueue.current?.incentiveId).toBe('inc-1');
+
+      await act(async () => {
+        result.current.notifyIncentivePlaybackFinished();
+      });
+
+      expect(result.current.incentiveQueue.current?.incentiveId).toBe('inc-2');
+    });
+
+    it('descarta um evento `incentive` cujo recipientId não é o do usuário autenticado (defesa em profundidade)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockGetUser.mockResolvedValue({ data: { user: { id: 'athlete-1' } }, error: null });
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+      // Garante que a resolução do próprio usuário (assíncrona) já terminou antes de simular o
+      // evento forjado — senão o teste passaria "por acidente" com `ownUserIdRef.current` ainda
+      // `null`, sem validar o comportamento real.
+      await waitFor(() => expect(mockGetUser).toHaveBeenCalled());
+      const events = mockStartSessionBroadcast.mock.calls[0]?.[1];
+
+      await act(async () => {
+        events?.onIncentive?.({
+          incentiveId: 'inc-forjado',
+          senderId: 'friend-1',
+          recipientId: 'outro-usuario',
+          type: 'bora',
+          sentAt: new Date().toISOString(),
+        });
+      });
+
+      expect(result.current.incentiveQueue.current).toBeNull();
+      expect(result.current.incentiveQueue.totalReceivedThisSession).toBe(0);
     });
   });
 });

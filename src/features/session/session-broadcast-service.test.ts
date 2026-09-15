@@ -68,7 +68,9 @@ describe('startSessionBroadcast', () => {
     channel._subscribeCallback?.('SUBSCRIBED');
     await promise;
 
-    expect(mockChannelFn).toHaveBeenCalledWith('session:session-1', undefined);
+    expect(mockChannelFn).toHaveBeenCalledWith('session:session-1', {
+      config: { private: true },
+    });
   });
 
   it('rejeita se o canal falhar ao assinar', async () => {
@@ -120,6 +122,50 @@ describe('startSessionBroadcast', () => {
 
     expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
   });
+
+  it('T038/correção de segurança: achata o envelope do "Broadcast from Database" (trigger) e chama events.onIncentive', async () => {
+    const onIncentive = jest.fn();
+    const promise = startSessionBroadcast('session-1', { onIncentive });
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await promise;
+
+    // Formato real que `realtime.broadcast_changes` produz (o trigger `public.broadcast_incentive`
+    // dispara isso ao inserir em `incentives` — não é mais o cliente que monta esse payload).
+    const envelope = {
+      record: {
+        id: 'inc-1',
+        session_id: 'session-1',
+        sender_id: 'friend-1',
+        recipient_id: 'athlete-1',
+        type: 'bora',
+        payload: null,
+        created_at: '2026-01-01T00:00:00.000Z',
+      },
+      old_record: null,
+      operation: 'INSERT',
+      table: 'incentives',
+      schema: 'public',
+    };
+    channel._broadcastHandlers.get('incentive')?.({ payload: envelope });
+
+    expect(onIncentive).toHaveBeenCalledWith({
+      incentiveId: 'inc-1',
+      senderId: 'friend-1',
+      recipientId: 'athlete-1',
+      type: 'bora',
+      sentAt: '2026-01-01T00:00:00.000Z',
+    });
+  });
+
+  it('T038: sem events.onIncentive, não assina o evento "incentive" (nenhum listener extra)', async () => {
+    const promise = startSessionBroadcast('session-1');
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await promise;
+
+    expect(channel._broadcastHandlers.has('incentive')).toBe(false);
+  });
 });
 
 describe('watchSessionBroadcast', () => {
@@ -134,7 +180,9 @@ describe('watchSessionBroadcast', () => {
   it('assina o canal da sessão (mesmo nome de `startSessionBroadcast`) sem esperar SUBSCRIBED', () => {
     watchSessionBroadcast('session-1', { onMetrics: jest.fn(), onState: jest.fn() });
 
-    expect(mockChannelFn).toHaveBeenCalledWith('session:session-1', undefined);
+    expect(mockChannelFn).toHaveBeenCalledWith('session:session-1', {
+      config: { private: true },
+    });
     expect(channel.subscribe).toHaveBeenCalledTimes(1);
   });
 

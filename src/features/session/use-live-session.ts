@@ -3,6 +3,11 @@
 // métricas"). Nenhuma UI aqui: quem consome isso (T020) só chama as ações e lê `state`/`metrics`.
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 
+import {
+  createInitialIncentiveQueueState,
+  incentiveQueueReducer,
+  type IncentiveQueueState,
+} from '@/features/incentives/incentive-queue';
 import { startPresenceBroadcast } from '@/features/presence/presence-service';
 import type { SessionMetrics } from '@/features/session/metrics-calculator';
 import { startMetricsService, type MetricsServiceHandle } from '@/features/session/metrics-service';
@@ -16,6 +21,7 @@ import {
   sessionReducer,
   type SessionState,
 } from '@/features/session/state-machine';
+import { supabase } from '@/lib/supabase';
 
 const METRICAS_INICIAIS: SessionMetrics = {
   distanceMeters: 0,
@@ -75,6 +81,13 @@ export interface UseLiveSessionResult {
   /** Desliga o lembrete de pausa longa (`state.lembretePausaLongaAtivo`) sem sair de "pausada"
    * — "continuar pausado", nunca encerra sozinho. */
   readonly dispensarLembretePausaLonga: () => void;
+  /** Fila de recepção de incentivos (T038, plan §2.1/§6) — `current` é o que deveria estar
+   * tocando agora (frescor já aplicado), `pending` aguarda a vez. A reprodução em si (TTS/som/
+   * voz) fica fora deste hook, ver `features/incentives/use-incentive-playback.ts` (T039). */
+  readonly incentiveQueue: IncentiveQueueState;
+  /** Chamar quando o item `incentiveQueue.current` termina de tocar — promove o próximo da
+   * fila (reavaliando o frescor dele nesse instante). */
+  readonly notifyIncentivePlaybackFinished: () => void;
 }
 
 export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSessionResult {
@@ -90,6 +103,36 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
   const [metrics, setMetrics] = useState<SessionMetrics>(METRICAS_INICIAIS);
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const [persistError, setPersistError] = useState<string | null>(null);
+  const [incentiveQueue, dispatchIncentiveQueue] = useReducer(
+    incentiveQueueReducer,
+    undefined,
+    createInitialIncentiveQueueState,
+  );
+
+  // Defesa em profundidade (revisão de segurança pós-T038): o canal `session:{sessionId}` não
+  // tem Realtime Authorization própria — em tese, qualquer usuário autenticado que descubra o
+  // `sessionId` poderia forjar um evento `incentive` direto no canal, sem passar pelo insert em
+  // `incentives` (onde a RLS de verdade mora). Confirmar `recipientId === próprio usuário` aqui
+  // não fecha essa brecha (a fonte da verdade continua sendo a RLS/arquitetura do canal — ver
+  // decisão registrada na spec), mas evita pelo menos o caso mais barato de forjar: mandar um
+  // payload com `recipientId` de outra pessoa esperando que o cliente errado o processe.
+  const ownUserIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    let cancelado = false;
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        if (!cancelado) ownUserIdRef.current = data.user?.id ?? null;
+      })
+      .catch(() => {
+        // Fail-closed: enquanto `ownUserIdRef.current` for null, `onIncentive` (abaixo) descarta
+        // tudo — mesmo espírito de `use-auth-session.ts` ("sem confirmar, trata como não
+        // autenticado").
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, []);
 
   // O callback de localização é assíncrono e roda várias vezes ao longo da vida do
   // componente; sem essa ref, `getSessionStatus` ficaria preso no status do primeiro render.
@@ -216,6 +259,11 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     [],
   );
 
+  const notifyIncentivePlaybackFinished = useCallback(
+    () => dispatchIncentiveQueue({ type: 'PLAYBACK_FINISHED', now: Date.now() }),
+    [],
+  );
+
   // Persistência ao encerrar (T025): dispara uma única vez, ao alcançar "encerrada" (estado
   // terminal do reducer — não tem como voltar nem repetir a transição). Sem `id`/`activityType`
   // (plumbing incompleto, ex.: hook usado fora do fluxo normal de Início→Sessão) é no-op seguro,
@@ -269,7 +317,12 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
 
     let cancelado = false;
 
-    startSessionBroadcast(id)
+    startSessionBroadcast(id, {
+      onIncentive: (payload) => {
+        if (payload.recipientId !== ownUserIdRef.current) return;
+        dispatchIncentiveQueue({ type: 'RECEIVED', incentive: payload, now: Date.now() });
+      },
+    })
       .then((iniciado) => {
         if (cancelado) {
           void iniciado.stop();
@@ -358,5 +411,7 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     completarEncerramento,
     registrarInteracao,
     dispensarLembretePausaLonga,
+    incentiveQueue,
+    notifyIncentivePlaybackFinished,
   };
 }

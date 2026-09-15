@@ -38,6 +38,12 @@
         {
           "locationWhenInUsePermission": "O MoveMind usa sua localização durante o treino para calcular distância e ritmo. Ela é compartilhada com amigos apenas enquanto a sessão estiver ativa."
         }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "O MoveMind usa o microfone para gravar incentivos de voz (até 10s) enviados a amigos durante o treino deles."
+        }
       ]
     ],
     "experiments": {

@@ -3,7 +3,28 @@
 // assiste (T034, `amigo/[id].tsx`) tolera perder um evento, o próximo já corrige a UI dele.
 // Broadcast, não Presence: por isso um canal SÓ, sem `config.presence`, diferente de
 // `presence-service.ts` (que usa um canal por amizade).
+//
+// T038 — o mesmo canal ganha o evento `incentive` (torcedor → atleta, plan §3.1). Estende
+// `startSessionBroadcast` com um parâmetro `events.onIncentive` opcional em vez de abrir uma
+// segunda assinatura: o canal já fica de pé a vida inteira do hook (`use-live-session.ts`) a
+// partir de quando há `id`; duplicar a assinatura só para ouvir `incentive` seria redundante.
+// `watchSessionBroadcast` (quem OBSERVA a sessão de um amigo) não ganha esse evento — quem
+// assiste a sessão de um amigo nunca recebe incentivo dela, só quem está treinando.
+//
+// CORREÇÃO (revisão de segurança pós-T042): o canal usa `config: { private: true }` — exigido
+// pela migração `20260915153000_realtime_authorization_session_channel.sql` (Realtime
+// Authorization via RLS em `realtime.messages`). Sem isso, mensagens não passam pela RLS
+// (canal "não-privado" usa o pub-sub efêmero antigo, sem checagem nenhuma) e o evento
+// `incentive` — que só o trigger `public.broadcast_incentive` consegue inserir agora — nem
+// chegaria aos assinantes. `metrics`/`state` continuam sendo `channel.send()` do próprio
+// cliente (RLS permite só o atleta, só esses dois eventos, no seu próprio tópico); `incentive`
+// nunca é enviado pelo cliente — só recebido, sempre vindo do trigger.
 import { supabase } from '@/lib/supabase';
+import {
+  toIncentiveBroadcastPayload,
+  type IncentiveBroadcastPayload,
+  type IncentiveDatabaseBroadcastEnvelope,
+} from '@/features/incentives/incentive-types';
 import type { SessionMetrics } from './metrics-calculator';
 import type { SessionStatus } from './state-machine';
 
@@ -11,10 +32,21 @@ export function sessionChannelName(sessionId: string): string {
   return `session:${sessionId}`;
 }
 
+/** Todo canal `session:{sessionId}` é privado (Realtime Authorization) — única implementação,
+ * usada tanto por quem envia (`startSessionBroadcast`) quanto por quem observa
+ * (`watchSessionBroadcast`). */
+function privateChannelOptions() {
+  return { config: { private: true } };
+}
+
 export interface SessionBroadcastHandle {
   readonly sendMetrics: (metrics: SessionMetrics) => void;
   readonly sendState: (status: SessionStatus) => void;
   readonly stop: () => Promise<void>;
+}
+
+export interface StartSessionBroadcastEvents {
+  readonly onIncentive?: (payload: IncentiveBroadcastPayload) => void;
 }
 
 export interface WatchSessionBroadcastEvents {
@@ -36,7 +68,7 @@ export function watchSessionBroadcast(
   sessionId: string,
   events: WatchSessionBroadcastEvents,
 ): WatchSessionBroadcastHandle {
-  const channel = supabase.channel(sessionChannelName(sessionId));
+  const channel = supabase.channel(sessionChannelName(sessionId), privateChannelOptions());
 
   channel
     .on('broadcast', { event: 'metrics' }, ({ payload }: { payload: SessionMetrics }) => {
@@ -54,8 +86,24 @@ export function watchSessionBroadcast(
   };
 }
 
-export async function startSessionBroadcast(sessionId: string): Promise<SessionBroadcastHandle> {
-  const channel = supabase.channel(sessionChannelName(sessionId));
+export async function startSessionBroadcast(
+  sessionId: string,
+  events: StartSessionBroadcastEvents = {},
+): Promise<SessionBroadcastHandle> {
+  const channel = supabase.channel(sessionChannelName(sessionId), privateChannelOptions());
+
+  if (events.onIncentive) {
+    // "Broadcast from Database" (trigger `public.broadcast_incentive`) — o payload chega
+    // envelopado (`{record, old_record, operation, table, schema}`), não flat; achatamos aqui
+    // pra `IncentiveBroadcastPayload` antes de repassar (ver `incentive-types.ts`).
+    channel.on(
+      'broadcast',
+      { event: 'incentive' },
+      ({ payload }: { payload: IncentiveDatabaseBroadcastEnvelope }) => {
+        events.onIncentive?.(toIncentiveBroadcastPayload(payload));
+      },
+    );
+  }
 
   await new Promise<void>((resolve, reject) => {
     channel.subscribe((status: string) => {

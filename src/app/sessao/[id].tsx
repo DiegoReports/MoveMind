@@ -15,16 +15,21 @@
 // Toda a lógica (máquina de estados + métricas de GPS) já vem pronta de `useLiveSession()`;
 // esta tela só lê `state`/`metrics` e chama as ações. Nenhum valor visual é hard-coded aqui —
 // tudo vem de `theme.*` (constitution §6), então o mesmo JSX funciona nos dois temas.
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Text, View } from 'react-native';
+import Svg, { Path } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ActionButton } from '@/components/action-button';
 import { HoldToConfirmRing } from '@/components/hold-to-confirm-ring';
 import { HoldToFillButton } from '@/components/hold-to-fill-button';
 import { PlayPauseButton } from '@/components/play-pause-button';
 import { PressableOpacity } from '@/components/pressable-opacity';
 import { ShadowBox } from '@/components/shadow-box';
+import { fetchDisplayNames } from '@/features/friends/friendship-service';
+import type { IncentiveType } from '@/features/incentives/incentive-types';
+import { useIncentivePlayback } from '@/features/incentives/use-incentive-playback';
 import { useSessionSettings } from '@/features/session/session-settings-provider';
 import type { SessionStatus } from '@/features/session/state-machine';
 import { useLiveSession } from '@/features/session/use-live-session';
@@ -66,6 +71,20 @@ function formatPace(paceSecondsPerKm: number | null): string {
 
 function assertUnreachable(value: never): never {
   throw new Error(`Estado de sessão não tratado: ${String(value)}`);
+}
+
+// T042 — rótulo do tipo de incentivo pro feed/destaque (spec C9).
+function incentiveTypeLabel(type: IncentiveType): string {
+  switch (type) {
+    case 'bora':
+      return '#Bora!';
+    case 'som':
+      return 'Som';
+    case 'voz':
+      return 'Voz';
+    default:
+      return assertUnreachable(type);
+  }
 }
 
 function statusLabel(status: SessionStatus): string {
@@ -129,53 +148,20 @@ function MetricStat({ theme, label, value }: { theme: Theme; label: string; valu
   );
 }
 
-type ActionButtonVariant = 'primary' | 'outline';
-
-function ActionButton({
-  theme,
-  label,
-  accessibilityLabel,
-  variant,
-  onPress,
-}: {
-  theme: Theme;
-  label: string;
-  accessibilityLabel: string;
-  variant: ActionButtonVariant;
-  onPress: () => void;
-}) {
-  const isPrimary = variant === 'primary';
+// T042 — chevron de "expandir/recolher" o mini-feed de incentivos. Ícone desenhado à mão via
+// `react-native-svg` — mesmo precedente de `PlayPauseButton`/`HoldToConfirmRing` (não há sistema
+// de ícones renderizável ainda, ver `theme/icons.ts`). Substitui os glifos Unicode "▲"/"▼" que
+// estavam soltos dentro do texto: eles não eram theme-aware de verdade (o mesmo glifo nos dois
+// temas, sem passar pela camada de ícones) e arriscavam cair no fallback de fonte do sistema, já
+// que nenhuma das 4 famílias carregadas (Space Grotesk/Manrope/Anton/Barlow Semi Condensed)
+// garante cobertura desses símbolos — quebraria a tipografia do tema bem no meio da frase.
+function DisclosureChevron({ theme, direction }: { theme: Theme; direction: 'up' | 'down' }) {
+  const size = theme.icons.defaultSize * 0.5;
+  const path = direction === 'up' ? 'M6 15 L12 8 L18 15 Z' : 'M6 9 L12 16 L18 9 Z';
   return (
-    <PressableOpacity
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      style={{
-        width: '100%',
-        // alvo de toque acessível (~48px) — reaproveita o token de espaçamento em vez de um
-        // número solto.
-        minHeight: theme.spacing['5xl'],
-        alignItems: 'center',
-        justifyContent: 'center',
-        borderRadius: theme.radii.md,
-        paddingHorizontal: theme.spacing.lg,
-        backgroundColor: isPrimary ? theme.colors.accent : theme.colors.surface,
-        borderWidth: isPrimary ? 0 : borderWidth(theme),
-        // Borda de componente interativo precisa de contraste 3:1 — `border` do tema é
-        // deliberadamente discreto demais para isso (ver comentário em `theme/colors.ts`),
-        // por isso `ink` aqui, não `border`.
-        borderColor: theme.colors.ink,
-      }}
-    >
-      <Text
-        style={[
-          textStyle(theme, 'button'),
-          { color: isPrimary ? theme.colors.onAccent : theme.colors.ink },
-        ]}
-      >
-        {label}
-      </Text>
-    </PressableOpacity>
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path d={path} fill={theme.colors.inkMuted} />
+    </Svg>
   );
 }
 
@@ -200,12 +186,52 @@ export default function SessaoScreen() {
     completarEncerramento,
     registrarInteracao,
     dispensarLembretePausaLonga,
+    incentiveQueue,
+    notifyIncentivePlaybackFinished,
   } = useLiveSession({
     autoTravaTimeoutMs: settings.autoTravaTimeoutMs,
     pausaLongaLembreteMs: settings.pausaLongaLembreteMs,
     id,
     activityType: atividade,
   });
+
+  // T039/T042 — reprodução de incentivos recebidos (háptica + TTS/som/voz conforme o tipo) e
+  // UI de destaque/contador (banner abaixo do badge de estado + contador fixo).
+  useIncentivePlayback(incentiveQueue.current, notifyIncentivePlaybackFinished);
+
+  // T042 — nomes de quem mandou cada incentivo do feed (múltiplos amigos podem mandar na mesma
+  // sessão). `fetchedSenderIdsRef` evita reconsultar quem já foi resolvido — sem ele, cada novo
+  // incentivo reconsultaria TODOS os remetentes já conhecidos de novo (efeito roda a cada
+  // mudança de `incentiveQueue.feed`, que é uma nova referência a cada incentivo recebido).
+  const [senderNames, setSenderNames] = useState<Map<string, string>>(new Map());
+  const fetchedSenderIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const idsNovos = Array.from(new Set(incentiveQueue.feed.map((item) => item.senderId))).filter(
+      (senderId) => !fetchedSenderIdsRef.current.has(senderId),
+    );
+    if (idsNovos.length === 0) return;
+    idsNovos.forEach((senderId) => fetchedSenderIdsRef.current.add(senderId));
+
+    let cancelado = false;
+    fetchDisplayNames(idsNovos)
+      .then((novosNomes) => {
+        if (cancelado) return;
+        setSenderNames((atual) => new Map([...atual, ...novosNomes]));
+      })
+      .catch(() => {
+        // Best-effort: sem nome, o feed cai pro fallback "Alguém" (ver `nomeDoRemetente` abaixo)
+        // — não é um erro que deva travar a tela.
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [incentiveQueue.feed]);
+
+  function nomeDoRemetente(senderId: string): string {
+    return senderNames.get(senderId) ?? 'Alguém';
+  }
+
+  const [feedAberto, setFeedAberto] = useState(false);
 
   // Navega pro Resumo assim que a sessão termina — a gravação em `sessions` (se `atividade`
   // veio da rota) já foi disparada dentro do hook no mesmo instante; não esperamos ela
@@ -249,7 +275,6 @@ export default function SessaoScreen() {
       // anel de encerrar). Só "Travar" continua como controle secundário deste estado.
       controls = (
         <ActionButton
-          theme={theme}
           label="Travar"
           accessibilityLabel="Travar controles da tela"
           variant="outline"
@@ -285,7 +310,6 @@ export default function SessaoScreen() {
             Pausa longa — ainda por aí? Continue pausado ou segure o anel abaixo para encerrar.
           </Text>
           <ActionButton
-            theme={theme}
             label="Continuar pausado"
             accessibilityLabel="Continuar pausado e dispensar o lembrete"
             variant="outline"
@@ -406,6 +430,64 @@ export default function SessaoScreen() {
             >
               {`Aviso: não foi possível salvar a sessão (${persistError})`}
             </Text>
+          ) : null}
+
+          {incentiveQueue.current ? (
+            <View
+              accessibilityLiveRegion="polite"
+              style={{
+                alignSelf: 'flex-start',
+                borderRadius: theme.radii.md,
+                paddingVertical: theme.spacing.xs,
+                paddingHorizontal: theme.spacing.md,
+                backgroundColor: theme.colors.accent,
+              }}
+            >
+              <Text style={[textStyle(theme, 'bodySmall'), { color: theme.colors.onAccent }]}>
+                {`${nomeDoRemetente(incentiveQueue.current.senderId)} mandou incentivo`}
+              </Text>
+            </View>
+          ) : null}
+
+          {incentiveQueue.totalReceivedThisSession > 0 ? (
+            <View>
+              <PressableOpacity
+                onPress={() => setFeedAberto((atual) => !atual)}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  feedAberto
+                    ? 'Esconder incentivos recebidos'
+                    : `Ver os ${incentiveQueue.totalReceivedThisSession} incentivos recebidos nesta sessão`
+                }
+                accessibilityState={{ expanded: feedAberto }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: theme.spacing.xxs,
+                  // Alvo de toque acessível — mesmo token de altura mínima usado em
+                  // `ActionButton`/`HoldToConfirmRing` (`theme.spacing['5xl']`); sem ele, a área
+                  // tocável ficava do tamanho da linha de texto (~20px), bem abaixo do mínimo.
+                  minHeight: theme.spacing['5xl'],
+                }}
+              >
+                <Text style={[textStyle(theme, 'bodySmall'), { color: theme.colors.inkMuted }]}>
+                  {`${incentiveQueue.totalReceivedThisSession} incentivo${incentiveQueue.totalReceivedThisSession === 1 ? '' : 's'} nesta sessão`}
+                </Text>
+                <DisclosureChevron theme={theme} direction={feedAberto ? 'up' : 'down'} />
+              </PressableOpacity>
+              {feedAberto ? (
+                <View style={{ gap: theme.spacing.xxs, marginTop: theme.spacing.xs }}>
+                  {incentiveQueue.feed.slice(0, 5).map((item) => (
+                    <Text
+                      key={item.incentiveId}
+                      style={[textStyle(theme, 'bodySmall'), { color: theme.colors.ink }]}
+                    >
+                      {`${nomeDoRemetente(item.senderId)} — ${incentiveTypeLabel(item.type)}`}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
           ) : null}
         </View>
 

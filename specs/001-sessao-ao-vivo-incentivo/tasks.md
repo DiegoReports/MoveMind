@@ -157,7 +157,7 @@
       de T033, T031._ _Feito quando:_ `useFriendSession` descobre a sessão do amigo via presença
       (T030) e assina o canal dela (T033); a tela mostra nome/modalidade/duração/distância/ritmo
       ao vivo e o rótulo de estado reflete toda transição, inclusive "Encerrada".
-- [ ] **T035** 🔒 **Checkpoint humano P2**: 2 contas reais em 2 aparelhos (ou 1 aparelho + 2
+- [x] **T035** 🔒 **Checkpoint humano P2**: 2 contas reais em 2 aparelhos (ou 1 aparelho + 2
       sessões alternando login), amizade aceita, A treina, B vê "treinando agora" e entra na
       sessão de A vendo as métricas ao vivo.
 
@@ -169,28 +169,31 @@
 > empacotados) e **#Bora!** (voz de IA on-device, 1 toque). Tabela `incentives` + RLS ("só
 > insere em sessão ativa entre amigos") já prontas desde T011/T012.
 
-- [ ] **T036** **Testes do serviço de incentivos** (TDD): monta payload por tipo; janela de
+- [x] **T036** **Testes do serviço de incentivos** (TDD): monta payload por tipo; janela de
       frescor (~5s, descarta incentivo mais velho — plan §2.1); fila/ordenação por timestamp
       quando chegam quase juntos; insert em `incentives` + broadcast andam juntos. _Depende de
       T017._
-- [ ] **T037** [P] `src/features/incentives/incentive-service.ts` — `sendIncentive({sessionId,
+- [x] **T037** [P] `src/features/incentives/incentive-service.ts` — `sendIncentive({sessionId,
 recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão ativa +
       amizade) + broadcast no canal `session:{sessionId}` evento `incentive`. Módulo isolado —
       pode ser construído em paralelo com P2 inteiro. _Depende de T036._
-- [ ] **T038** Hook de recepção — assina evento `incentive` na própria sessão, aplica frescor,
+- [x] **T038** Hook de recepção — assina evento `incentive` na própria sessão, aplica frescor,
       enfileira por timestamp, expõe a fila para a UI consumir. _Depende de T037, T033 (mesmo
       arquivo `use-live-session.ts`)._
-- [ ] **T039** [P] **#Bora!** — botão de 1 toque em `amigo/[id].tsx` → `sendIncentive({type:
+- [x] **T039** [P] **#Bora!** — botão de 1 toque em `amigo/[id].tsx` → `sendIncentive({type:
 'bora'})`; recepção: `expo-speech.speak("Bora " + meuNomeDeTorcida + "!")` (nome do
       PRÓPRIO perfil, nunca trafega) + háptico. _Feito quando:_ chega e toca com o nome certo.
-- [ ] **T040** [P] **Sons** — seleção de Frase/Efeito em `amigo/[id].tsx` → `sendIncentive({type:
+- [x] **T040** [P] **Sons** — seleção de Frase/Efeito em `amigo/[id].tsx` → `sendIncentive({type:
 'som', soundId})`; recepção toca o asset local por id (`expo-audio`). 🔒 **Depende dos
       assets de som reais + licença de uso comercial (Diego fornece — plan §10.7)** — pode ir
       com 1–2 sons placeholder livres enquanto isso não chega, para não travar o resto.
-- [ ] **T041** [P] **Voz** — "Gravar" (≤10s, `expo-audio`) em `amigo/[id].tsx`, trata permissão
+      _Feito com 4 dos 6 assets recebidos (`Aplausos`, `Assobio`, `haja-coracao`,
+      `que-isso-moreno`); `seven-nation-army.mp3`/`we-are-the-champions-copia.mp3` ficam de fora
+      do catálogo até confirmação de licença de uso comercial (riffs/faixas de terceiros)._
+- [x] **T041** [P] **Voz** — "Gravar" (≤10s, `expo-audio`) em `amigo/[id].tsx`, trata permissão
       de microfone negada sem travar as outras formas (spec C14), upload para o bucket
       `voice-incentives` (já existe) → `sendIncentive({type:'voz', url})`; recepção baixa e toca.
-- [ ] **T042** **UI de recepção** em `sessao/[id].tsx` — destaque ("@fulano mandou incentivo"),
+- [x] **T042** **UI de recepção** em `sessao/[id].tsx` — destaque ("@fulano mandou incentivo"),
       contador "N nesta sessão", feed da sessão. _Depende de T038._
 - [ ] **T043** 🔒 **Checkpoint humano P3**: os 3 tipos de incentivo entre 2 aparelhos reais; tela
       travada recebendo em áudio (spec C10); permissão de microfone negada não trava #Bora!/Sons.
