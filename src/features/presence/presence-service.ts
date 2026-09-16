@@ -23,6 +23,12 @@ export interface PresenceBroadcastHandle {
  * Assina o canal de presença do usuário autenticado e faz `track()` do payload — visível pra
  * quem estiver observando esse mesmo canal (`watchFriendPresence`). Resolve o usuário
  * internamente (mesmo padrão de `session-service.ts#persistSession`), não recebe `userId`.
+ *
+ * T044 — reconexão: a lib reassina o canal sozinha depois de uma queda de rede, mas o servidor
+ * não lembra o `track()` anterior — por isso refazemos `track()` em TODO `SUBSCRIBED`, não só no
+ * primeiro. A promise retornada por esta função, no entanto, só resolve/rejeita na PRIMEIRA
+ * resolução (`resolved`): depois dela, `CHANNEL_ERROR`/`TIMED_OUT` não devem mais rejeitar nada
+ * (ninguém mais está esperando essa promise, e a lib já tenta reconectar sozinha) — só best-effort.
  */
 export async function startPresenceBroadcast(
   payload: PresencePayload,
@@ -37,15 +43,26 @@ export async function startPresenceBroadcast(
     config: { presence: { key: userData.user.id } },
   });
 
+  let resolved = false;
+
   await new Promise<void>((resolve, reject) => {
     channel.subscribe((status: string) => {
       if (status === 'SUBSCRIBED') {
         channel
           .track(payload)
-          .then(() => resolve())
-          .catch(reject);
+          .then(() => {
+            resolved = true;
+            resolve();
+          })
+          .catch((erro: unknown) => {
+            // Depois da primeira resolução, uma falha ao re-`track()` numa reconexão é
+            // best-effort: não há mais ninguém esperando a promise inicial.
+            if (!resolved) reject(erro);
+          });
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        reject(new Error(`Não foi possível assinar o canal de presença (${status}).`));
+        if (!resolved) {
+          reject(new Error(`Não foi possível assinar o canal de presença (${status}).`));
+        }
       }
     });
   });

@@ -47,6 +47,14 @@ export interface SessionBroadcastHandle {
 
 export interface StartSessionBroadcastEvents {
   readonly onIncentive?: (payload: IncentiveBroadcastPayload) => void;
+  /**
+   * T044 — chamado em todo `SUBSCRIBED` DEPOIS do primeiro (nunca no primeiro, que já resolve a
+   * promise inicial retornada por `startSessionBroadcast`). Existe porque o broadcast do
+   * Supabase não tem replay/buffer do servidor — um evento `state`/`metrics` perdido numa queda
+   * de rede só é corrigido se alguém reenviar ativamente ao reconectar (ver
+   * `use-live-session.ts`, que usa isto para reenviar o status/métricas atuais).
+   */
+  readonly onResubscribed?: () => void;
 }
 
 export interface WatchSessionBroadcastEvents {
@@ -105,12 +113,21 @@ export async function startSessionBroadcast(
     );
   }
 
+  let resolved = false;
+
   await new Promise<void>((resolve, reject) => {
     channel.subscribe((status: string) => {
       if (status === 'SUBSCRIBED') {
+        if (resolved) {
+          events.onResubscribed?.();
+          return;
+        }
+        resolved = true;
         resolve();
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
-        reject(new Error(`Não foi possível assinar o canal da sessão (${status}).`));
+        if (!resolved) {
+          reject(new Error(`Não foi possível assinar o canal da sessão (${status}).`));
+        }
       }
     });
   });

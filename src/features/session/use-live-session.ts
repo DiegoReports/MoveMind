@@ -15,7 +15,7 @@ import {
   startSessionBroadcast,
   type SessionBroadcastHandle,
 } from '@/features/session/session-broadcast-service';
-import { persistSession } from '@/features/session/session-service';
+import { persistSession, upsertLiveSessionState } from '@/features/session/session-service';
 import {
   createInitialSessionState,
   sessionReducer,
@@ -279,6 +279,22 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     });
   }, [state.status, id, activityType, metrics]);
 
+  // Estado vivo em `sessions` (T044): mantém `sessions.state` sincronizado com o reducer local a
+  // cada mudança de status, não só ao encerrar (persistSession, acima). Achado durante a
+  // implementação: sem uma linha viva em `sessions`, a RLS/Realtime Authorization do canal
+  // `session:{id}` (metrics/state) e a RLS de incentivos rejeitam TUDO — ambas exigem que já
+  // exista essa linha (a de incentivos exige `state = 'ativa'`). Posicionado antes dos efeitos de
+  // presença/broadcast abaixo para que a linha tenda a existir antes deles tentarem — mas os três
+  // são best-effort/assíncronos, então uma corrida residual na primeira renderização é aceitável
+  // (o broadcast simplesmente falha silenciosamente dessa vez; a UI não trava por causa disso).
+  useEffect(() => {
+    if (!id || !activityType || state.status === 'encerrada') return;
+
+    upsertLiveSessionState({ id, activityType, status: state.status }).catch(() => {
+      // Best-effort — mesmo espírito da presença logo abaixo: falhar aqui não trava o treino.
+    });
+  }, [id, activityType, state.status]);
+
   // Presença "treinando agora" (T030): transmite só enquanto "ativa", com id/activityType
   // prontos. Best-effort — diferente de métricas (nunca perdidas), presença é só a lista de
   // "quem está treinando agora" dos amigos; falhar não afeta o treino em si.
@@ -321,6 +337,12 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
       onIncentive: (payload) => {
         if (payload.recipientId !== ownUserIdRef.current) return;
         dispatchIncentiveQueue({ type: 'RECEIVED', incentive: payload, now: Date.now() });
+      },
+      // T044 — o broadcast do Supabase não tem replay/buffer do servidor: um evento `state`/
+      // `metrics` perdido numa queda de rede só é corrigido reenviando ativamente ao reconectar.
+      onResubscribed: () => {
+        sessionBroadcastRef.current?.sendState(statusRef.current);
+        sessionBroadcastRef.current?.sendMetrics(metricsRef.current);
       },
     })
       .then((iniciado) => {

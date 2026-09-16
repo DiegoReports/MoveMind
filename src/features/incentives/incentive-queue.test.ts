@@ -131,6 +131,29 @@ describe('incentiveQueueReducer', () => {
     expect(estado.pending).toEqual([]);
   });
 
+  it('T045(c): dois incentivos quase simultâneos de torcedores DIFERENTES não se atropelam (fan-out)', () => {
+    let estado = createInitialIncentiveQueueState();
+    const doAmigo1 = incentivo({
+      incentiveId: 'inc-1',
+      senderId: 'friend-1',
+      sentAt: new Date(1_000).toISOString(),
+    });
+    const doAmigo2 = incentivo({
+      incentiveId: 'inc-2',
+      senderId: 'friend-2',
+      sentAt: new Date(1_050).toISOString(),
+    });
+
+    estado = incentiveQueueReducer(estado, { type: 'RECEIVED', incentive: doAmigo1, now: 1_100 });
+    estado = incentiveQueueReducer(estado, { type: 'RECEIVED', incentive: doAmigo2, now: 1_100 });
+
+    expect(estado.current).toEqual(doAmigo1);
+    expect(estado.pending).toEqual([doAmigo2]);
+    expect(estado.totalReceivedThisSession).toBe(2);
+    // Mais recente primeiro.
+    expect(estado.feed).toEqual([doAmigo2, doAmigo1]);
+  });
+
   it('descarta em cascata múltiplos itens obsoletos na fila até achar um fresco ou esvaziar', () => {
     let estado = createInitialIncentiveQueueState();
     const primeiro = incentivo({ incentiveId: 'inc-1', sentAt: new Date(0).toISOString() });

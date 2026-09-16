@@ -125,6 +125,39 @@ describe('startPresenceBroadcast', () => {
     expect(channel.untrack).toHaveBeenCalledTimes(1);
     expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
   });
+
+  it('T044: refaz track() a cada SUBSCRIBED subsequente (reconexão), não só na primeira vez', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: { id: 'user-1' } }, error: null });
+
+    const promise = startPresenceBroadcast({ activityType: 'corrida', sessionId: 'session-1' });
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await promise;
+    expect(channel.track).toHaveBeenCalledTimes(1);
+
+    // Simula a lib reconectando sozinha depois de uma queda de rede — o mesmo canal assina de
+    // novo, e o `track()` precisa ser refeito (o servidor não lembra do track anterior).
+    channel._subscribeCallback?.('SUBSCRIBED');
+
+    await waitFor(() => expect(channel.track).toHaveBeenCalledTimes(2));
+    expect(channel.track).toHaveBeenNthCalledWith(2, {
+      activityType: 'corrida',
+      sessionId: 'session-1',
+    });
+  });
+
+  it('T044: CHANNEL_ERROR/TIMED_OUT depois da primeira resolução não rejeita nada (a lib já tenta reconectar sozinha)', async () => {
+    mockGetUser.mockResolvedValueOnce({ data: { user: { id: 'user-1' } }, error: null });
+
+    const promise = startPresenceBroadcast({ activityType: 'corrida', sessionId: 'session-1' });
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await expect(promise).resolves.toBeDefined();
+
+    // Não deve lançar nem ser observável como rejeição — a promise inicial já resolveu.
+    expect(() => channel._subscribeCallback?.('CHANNEL_ERROR')).not.toThrow();
+    expect(() => channel._subscribeCallback?.('TIMED_OUT')).not.toThrow();
+  });
 });
 
 describe('watchFriendPresence', () => {

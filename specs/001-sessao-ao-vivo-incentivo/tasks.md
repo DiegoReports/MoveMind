@@ -202,10 +202,16 @@ recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão at
 
 ## P4 — Resiliência + acabamento
 
-- [ ] **T044** **Buffer/reconciliação ao reconectar** (rede caiu e voltou) — presença e canal de
+- [x] **T044** **Buffer/reconciliação ao reconectar** (rede caiu e voltou) — presença e canal de
       sessão se reinscrevem; ressincroniza estado que pode ter sido perdido (ex.: reler
       `sessions.state` via query normal ao voltar). _Depende de T030, T033, T038._
-- [ ] **T045** [P] **Casos de borda**: amigo encerra enquanto sou espectador; incentivo em
+      _Achado durante a implementação: a correção incluiu tornar `sessions.state` "vivo" durante
+      o treino (`upsertLiveSessionState`, chamado a cada mudança de status), pré-requisito não
+      previsto — sem ele, a RLS/Realtime Authorization do canal `session:{id}` e a RLS de
+      incentivos rejeitavam toda transmissão de métricas/estado e todo incentivo contra o
+      Supabase real (a única escrita em `sessions` era ao ENCERRAR), mesmo com os testes
+      mockados passando._
+- [x] **T045** [P] **Casos de borda**: amigo encerra enquanto sou espectador; incentivo em
       trânsito para sessão já encerrada (RLS já bloqueia o insert — garantir que o client não
       trava esperando); fan-out de vários torcedores ao mesmo tempo (Realtime já suporta
       nativamente — só validar).

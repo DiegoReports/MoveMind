@@ -166,6 +166,31 @@ describe('startSessionBroadcast', () => {
 
     expect(channel._broadcastHandlers.has('incentive')).toBe(false);
   });
+
+  it('T044: onResubscribed não é chamado na primeira SUBSCRIBED (que resolve a promise), só nas subsequentes', async () => {
+    const onResubscribed = jest.fn();
+    const promise = startSessionBroadcast('session-1', { onResubscribed });
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await promise;
+
+    expect(onResubscribed).not.toHaveBeenCalled();
+
+    channel._subscribeCallback?.('SUBSCRIBED');
+    expect(onResubscribed).toHaveBeenCalledTimes(1);
+
+    channel._subscribeCallback?.('SUBSCRIBED');
+    expect(onResubscribed).toHaveBeenCalledTimes(2);
+  });
+
+  it('T044: sem events.onResubscribed, reconexões subsequentes não lançam erro', async () => {
+    const promise = startSessionBroadcast('session-1');
+    await waitFor(() => expect(channel._subscribeCallback).toBeDefined());
+    channel._subscribeCallback?.('SUBSCRIBED');
+    await promise;
+
+    expect(() => channel._subscribeCallback?.('SUBSCRIBED')).not.toThrow();
+  });
 });
 
 describe('watchSessionBroadcast', () => {
@@ -211,5 +236,50 @@ describe('watchSessionBroadcast', () => {
     handle.stop();
 
     expect(mockRemoveChannel).toHaveBeenCalledWith(channel);
+  });
+
+  it('T045(c): duas assinaturas independentes (2 torcedores) recebem eventos sem cross-talk entre si', () => {
+    // Diferente do `beforeEach` deste describe (canal único compartilhado): aqui cada chamada de
+    // `supabase.channel(...)` precisa devolver um canal PRÓPRIO — como aconteceria de verdade com
+    // 2 amigos, cada um com sua própria assinatura — pra provar que não há estado mutável
+    // compartilhado no módulo que vazaria eventos de um observador para o outro.
+    const canais: MockChannel[] = [];
+    mockChannelFn.mockReset().mockImplementation(() => {
+      const novoCanal = createMockChannel();
+      canais.push(novoCanal);
+      return novoCanal;
+    });
+
+    const onMetricsA = jest.fn();
+    const onStateA = jest.fn();
+    const onMetricsB = jest.fn();
+    const onStateB = jest.fn();
+
+    watchSessionBroadcast('session-1', { onMetrics: onMetricsA, onState: onStateA });
+    watchSessionBroadcast('session-1', { onMetrics: onMetricsB, onState: onStateB });
+
+    expect(canais).toHaveLength(2);
+    const [canalA, canalB] = canais;
+
+    const metricsA = { distanceMeters: 100, durationSeconds: 60, paceSecondsPerKm: 600 };
+    canalA._broadcastHandlers.get('metrics')?.({ payload: metricsA });
+    canalA._broadcastHandlers.get('state')?.({ payload: { status: 'pausada' } });
+
+    // Só o observador A recebeu algo até aqui — B não deve ter sido notificado por um evento
+    // que chegou no canal de A.
+    expect(onMetricsA).toHaveBeenCalledWith(metricsA);
+    expect(onStateA).toHaveBeenCalledWith('pausada');
+    expect(onMetricsB).not.toHaveBeenCalled();
+    expect(onStateB).not.toHaveBeenCalled();
+
+    const metricsB = { distanceMeters: 999, durationSeconds: 12, paceSecondsPerKm: 300 };
+    canalB._broadcastHandlers.get('metrics')?.({ payload: metricsB });
+    canalB._broadcastHandlers.get('state')?.({ payload: { status: 'ativa' } });
+
+    expect(onMetricsB).toHaveBeenCalledWith(metricsB);
+    expect(onStateB).toHaveBeenCalledWith('ativa');
+    // A continua só com o que já tinha recebido — não foi afetado pelos eventos de B.
+    expect(onMetricsA).toHaveBeenCalledTimes(1);
+    expect(onStateA).toHaveBeenCalledTimes(1);
   });
 });

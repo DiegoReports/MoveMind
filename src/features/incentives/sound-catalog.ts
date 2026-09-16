@@ -27,18 +27,6 @@ export const SOUND_CATALOG: readonly SoundCatalogEntry[] = [
     group: 'efeito',
     asset: require('@/assets/sounds/Assobio.mp3'),
   },
-  {
-    id: 'haja-coracao',
-    label: 'Haja coração!',
-    group: 'frase',
-    asset: require('@/assets/sounds/haja-coracao.mp3'),
-  },
-  {
-    id: 'que-isso-moreno',
-    label: 'Que isso, moreno!',
-    group: 'frase',
-    asset: require('@/assets/sounds/que-isso-moreno.mp3'),
-  },
 ] as const;
 
 export function findSoundCatalogEntry(soundId: string): SoundCatalogEntry | undefined {

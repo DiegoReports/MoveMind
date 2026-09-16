@@ -10,7 +10,10 @@ import type {
   MetricsServiceHandle,
   StartMetricsServiceOptions,
 } from '@/features/session/metrics-service';
-import type { PersistSessionInput } from '@/features/session/session-service';
+import type {
+  PersistSessionInput,
+  UpsertLiveSessionInput,
+} from '@/features/session/session-service';
 import type {
   PresenceBroadcastHandle,
   PresencePayload,
@@ -35,9 +38,11 @@ jest.mock('@/features/session/metrics-service', () => ({
 }));
 
 const mockPersistSession = jest.fn<(input: PersistSessionInput) => Promise<void>>();
+const mockUpsertLiveSessionState = jest.fn<(input: UpsertLiveSessionInput) => Promise<void>>();
 
 jest.mock('@/features/session/session-service', () => ({
   persistSession: (input: PersistSessionInput) => mockPersistSession(input),
+  upsertLiveSessionState: (input: UpsertLiveSessionInput) => mockUpsertLiveSessionState(input),
 }));
 
 const mockStartPresenceBroadcast =
@@ -95,6 +100,8 @@ describe('useLiveSession', () => {
     mockStartMetricsService.mockReset();
     mockPersistSession.mockReset();
     mockPersistSession.mockResolvedValue(undefined);
+    mockUpsertLiveSessionState.mockReset();
+    mockUpsertLiveSessionState.mockResolvedValue(undefined);
     mockStartPresenceBroadcast.mockReset();
     mockStartPresenceBroadcast.mockResolvedValue(presenceHandle());
     mockStartSessionBroadcast.mockReset();
@@ -759,6 +766,111 @@ describe('useLiveSession', () => {
     });
   });
 
+  describe('sincronização do estado vivo em `sessions` (T044)', () => {
+    it('sincroniza ao montar, com id/activityType prontos', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+
+      await waitFor(() => {
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith({
+          id: 'session-1',
+          activityType: 'corrida',
+          status: 'ativa',
+        });
+      });
+    });
+
+    it('sem id ou activityType, não sincroniza (plumbing incompleto é no-op seguro)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession());
+
+      expect(mockUpsertLiveSessionState).not.toHaveBeenCalled();
+    });
+
+    it('sincroniza de novo a cada mudança de status (ex.: pausar/travar)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() =>
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'ativa' }),
+        ),
+      );
+
+      await act(async () => {
+        result.current.pausar();
+      });
+      await waitFor(() =>
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'pausada' }),
+        ),
+      );
+
+      // TRAVAR só sai de "ativa" (state-machine.ts) — retoma antes de travar.
+      await act(async () => {
+        result.current.retomar();
+      });
+      await act(async () => {
+        result.current.travar();
+      });
+      await waitFor(() =>
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'travada' }),
+        ),
+      );
+    });
+
+    it('nunca é chamado com status "encerrada"', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() =>
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'ativa' }),
+        ),
+      );
+
+      await act(async () => {
+        result.current.iniciarEncerramento();
+      });
+      await act(async () => {
+        result.current.completarEncerramento();
+      });
+      expect(result.current.state.status).toBe('encerrada');
+
+      expect(mockUpsertLiveSessionState).not.toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'encerrada' }),
+      );
+    });
+
+    it('erro no upsert não derruba o estado local da sessão (best-effort)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockUpsertLiveSessionState.mockRejectedValueOnce(new Error('sem rede'));
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+
+      await waitFor(() =>
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'ativa' }),
+        ),
+      );
+      expect(result.current.state.status).toBe('ativa');
+
+      await act(async () => {
+        result.current.pausar();
+      });
+      expect(result.current.state.status).toBe('pausada');
+    });
+  });
+
   describe('presença "treinando agora" (T030)', () => {
     it('transmite presença ao entrar em "ativa", com id/activityType prontos', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
@@ -964,6 +1076,45 @@ describe('useLiveSession', () => {
       resolveStart?.(handle);
 
       await waitFor(() => expect(handle.stop).toHaveBeenCalledTimes(1));
+    });
+
+    it('T044: onResubscribed reenvia o status/métricas ATUAIS (não os de quando o canal assinou)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      const handle = sessionBroadcastHandle();
+      mockStartSessionBroadcast.mockResolvedValueOnce(handle);
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+      const events = mockStartSessionBroadcast.mock.calls[0]?.[1];
+      expect(events?.onResubscribed).toEqual(expect.any(Function));
+
+      await act(async () => {
+        result.current.pausar();
+      });
+      await waitFor(() => expect(handle.sendState).toHaveBeenCalledWith('pausada'));
+
+      const novasMetricas: SessionMetrics = {
+        distanceMeters: 42,
+        durationSeconds: 30,
+        paceSecondsPerKm: 700,
+      };
+      const options = mockStartMetricsService.mock.calls[0]?.[0];
+      await act(async () => {
+        options?.onMetricsUpdate(novasMetricas);
+      });
+      await waitFor(() => expect(handle.sendMetrics).toHaveBeenCalledWith(novasMetricas));
+
+      (handle.sendState as jest.Mock).mockClear();
+      (handle.sendMetrics as jest.Mock).mockClear();
+
+      await act(async () => {
+        events?.onResubscribed?.();
+      });
+
+      expect(handle.sendState).toHaveBeenCalledWith('pausada');
+      expect(handle.sendMetrics).toHaveBeenCalledWith(novasMetricas);
     });
   });
 

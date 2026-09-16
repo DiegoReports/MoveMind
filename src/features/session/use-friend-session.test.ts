@@ -95,6 +95,25 @@ describe('useFriendSession', () => {
     expect(result.current.status).toBe('pausada');
   });
 
+  it('T045(a): amigo encerra enquanto sou espectador — status vira "encerrada" e o hook NÃO fecha o canal sozinho', async () => {
+    const { result } = await renderHook(() => useFriendSession('friend-1'));
+    const onPresenceChange = mockWatchFriendPresence.mock.calls[0]?.[1];
+    await act(async () => {
+      onPresenceChange?.({ activityType: 'corrida', sessionId: 'session-1' });
+    });
+    const events = mockWatchSessionBroadcast.mock.calls[0]?.[1];
+
+    await act(async () => {
+      events?.onState('encerrada');
+    });
+
+    expect(result.current.status).toBe('encerrada');
+    // O hook só troca de canal se a presença revelar um sessionId DIFERENTE (comentário no topo
+    // de use-friend-session.ts) — "encerrada" sozinho não é motivo pra parar de observar.
+    expect(mockSessionStop).not.toHaveBeenCalled();
+    expect(result.current.sessionId).toBe('session-1');
+  });
+
   it('presença nula depois de já ter uma sessão NÃO desliga o canal (continua até "encerrada" ou nova sessão)', async () => {
     const { result } = await renderHook(() => useFriendSession('friend-1'));
     const onPresenceChange = mockWatchFriendPresence.mock.calls[0]?.[1];
