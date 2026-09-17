@@ -25,6 +25,7 @@ import type {
 
 import {
   DEFAULT_AUTO_PAUSA_TIMEOUT_MS,
+  DEFAULT_AUTO_PAUSA_WARMUP_MS,
   DEFAULT_AUTO_TRAVA_TIMEOUT_MS,
   DEFAULT_PAUSA_LONGA_LEMBRETE_MS,
   useLiveSession,
@@ -453,7 +454,7 @@ describe('useLiveSession', () => {
     it('parado por DEFAULT_AUTO_PAUSA_TIMEOUT_MS dispara auto-pausa (pauseOrigin "auto")', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
 
-      const { result } = await renderHook(() => useLiveSession());
+      const { result } = await renderHook(() => useLiveSession({ autoPausaWarmupMs: 0 }));
       const onStillnessChange = stillnessCallback();
 
       await act(async () => {
@@ -470,7 +471,7 @@ describe('useLiveSession', () => {
     it('amostras repetidas de "parado" não reiniciam a contagem (só a borda de subida conta)', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
 
-      const { result } = await renderHook(() => useLiveSession());
+      const { result } = await renderHook(() => useLiveSession({ autoPausaWarmupMs: 0 }));
       const onStillnessChange = stillnessCallback();
 
       await act(async () => {
@@ -493,7 +494,7 @@ describe('useLiveSession', () => {
     it('voltar a se mover antes do timeout cancela a auto-pausa', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
 
-      const { result } = await renderHook(() => useLiveSession());
+      const { result } = await renderHook(() => useLiveSession({ autoPausaWarmupMs: 0 }));
       const onStillnessChange = stillnessCallback();
 
       await act(async () => {
@@ -515,7 +516,7 @@ describe('useLiveSession', () => {
     it('sair de "ativa" antes do timeout não é revertido pela auto-pausa pendente', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
 
-      const { result } = await renderHook(() => useLiveSession());
+      const { result } = await renderHook(() => useLiveSession({ autoPausaWarmupMs: 0 }));
       const onStillnessChange = stillnessCallback();
 
       await act(async () => {
@@ -536,7 +537,7 @@ describe('useLiveSession', () => {
     it('"parado" fora de "ativa" não agenda nada (no-op seguro)', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
 
-      const { result } = await renderHook(() => useLiveSession());
+      const { result } = await renderHook(() => useLiveSession({ autoPausaWarmupMs: 0 }));
       const onStillnessChange = stillnessCallback();
 
       await act(async () => {
@@ -556,7 +557,9 @@ describe('useLiveSession', () => {
     it('aceita autoPausaTimeoutMs customizado via objeto de opções (T024)', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
 
-      const { result } = await renderHook(() => useLiveSession({ autoPausaTimeoutMs: 1000 }));
+      const { result } = await renderHook(() =>
+        useLiveSession({ autoPausaTimeoutMs: 1000, autoPausaWarmupMs: 0 }),
+      );
       const onStillnessChange = stillnessCallback();
 
       await act(async () => {
@@ -568,6 +571,146 @@ describe('useLiveSession', () => {
 
       expect(result.current.state.status).toBe('pausada');
       expect(result.current.state.pauseOrigin).toBe('auto');
+    });
+  });
+
+  describe('janela de aquecimento da auto-pausa (autoPausaWarmupMs — bug de campo: GPS sem leitura de velocidade confiável nos primeiros segundos de uma sessão real dispara auto-pausa mesmo andando/correndo)', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.clearAllTimers();
+      jest.useRealTimers();
+    });
+
+    function stillnessCallback(): (isStopped: boolean) => void {
+      const options = mockStartMetricsService.mock.calls[0]?.[0];
+      const callback = options?.onStillnessChange;
+      expect(callback).toBeDefined();
+      return callback!;
+    }
+
+    it('"parado" dentro da janela de aquecimento não arma o timer de auto-pausa', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ autoPausaTimeoutMs: 1000, autoPausaWarmupMs: 5000 }),
+      );
+      const onStillnessChange = stillnessCallback();
+
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      // Ainda dentro do aquecimento (5000ms): mesmo passado o autoPausaTimeoutMs (1000ms), o
+      // timer nunca foi armado.
+      await act(async () => {
+        jest.advanceTimersByTime(4000);
+      });
+
+      expect(result.current.state.status).toBe('ativa');
+    });
+
+    it('depois que a janela de aquecimento passa, "parado" volta a armar o timer normalmente', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ autoPausaTimeoutMs: 1000, autoPausaWarmupMs: 5000 }),
+      );
+      const onStillnessChange = stillnessCallback();
+
+      // Um sinal "parado" durante o aquecimento não arma nada — e não fica "lembrado": passado
+      // o aquecimento, é preciso um NOVO sinal "parado" pra armar o timer (ver teste seguinte).
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(5000); // fim do aquecimento
+      });
+      expect(result.current.state.status).toBe('ativa');
+
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(result.current.state.status).toBe('pausada');
+      expect(result.current.state.pauseOrigin).toBe('auto');
+    });
+
+    it('o aquecimento se reaplica ao RETOMAR de uma pausa manual', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ autoPausaTimeoutMs: 1000, autoPausaWarmupMs: 5000 }),
+      );
+      const onStillnessChange = stillnessCallback();
+
+      // Deixa o aquecimento inicial (do mount) passar por completo.
+      await act(async () => {
+        jest.advanceTimersByTime(5000);
+      });
+
+      await act(async () => {
+        result.current.pausar();
+      });
+      await act(async () => {
+        result.current.retomar();
+      });
+      expect(result.current.state.status).toBe('ativa');
+
+      // Novo aquecimento, disparado pelo RETOMAR: "parado" logo em seguida não arma o timer.
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(result.current.state.status).toBe('ativa');
+
+      // Passado o novo aquecimento, um novo sinal "parado" volta a armar o timer normalmente.
+      await act(async () => {
+        jest.advanceTimersByTime(4000); // completa os 5000ms do aquecimento pós-retomada
+      });
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+
+      expect(result.current.state.status).toBe('pausada');
+      expect(result.current.state.pauseOrigin).toBe('auto');
+    });
+
+    it('usa DEFAULT_AUTO_PAUSA_WARMUP_MS quando autoPausaWarmupMs não é passado', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() => useLiveSession({ autoPausaTimeoutMs: 1000 }));
+      const onStillnessChange = stillnessCallback();
+
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(DEFAULT_AUTO_PAUSA_WARMUP_MS - 1);
+      });
+      expect(result.current.state.status).toBe('ativa');
+
+      await act(async () => {
+        jest.advanceTimersByTime(1);
+      });
+      expect(result.current.state.status).toBe('ativa'); // aquecimento passou, mas sem novo sinal "parado" ainda
+
+      await act(async () => {
+        onStillnessChange(true);
+      });
+      await act(async () => {
+        jest.advanceTimersByTime(1000);
+      });
+      expect(result.current.state.status).toBe('pausada');
     });
   });
 

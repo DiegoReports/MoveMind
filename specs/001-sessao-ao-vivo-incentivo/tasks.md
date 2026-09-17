@@ -197,6 +197,22 @@ recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão at
       contador "N nesta sessão", feed da sessão. _Depende de T038._
 - [ ] **T043** 🔒 **Checkpoint humano P3**: os 3 tipos de incentivo entre 2 aparelhos reais; tela
       travada recebendo em áudio (spec C10); permissão de microfone negada não trava #Bora!/Sons.
+      _Achado na 1ª tentativa de campo (2 aparelhos Android + iPad): 3 bugs bloquearam o
+      checkpoint, todos corrigidos — (1) auto-pausa disparava sozinha em poucos segundos mesmo
+      andando/correndo: as primeiras amostras de GPS de uma sessão real costumam vir sem
+      `speed` confiável, e o timer de auto-pausa não dava nenhuma margem pro GPS "esquentar"
+      (fix: janela de aquecimento de `DEFAULT_AUTO_PAUSA_WARMUP_MS`, `use-live-session.ts`); (2)
+      ritmo absurdo logo no início ("157997:33 /km"): jitter de GPS gerava uma distância
+      positiva mas ínfima, dividindo quase por zero (fix: piso `MIN_DISTANCE_METERS_FOR_PACE`,
+      `metrics-calculator.ts`); (3) crash "cannot add \`presence\` callbacks... after
+      \`subscribe()\`" ao abrir a tela de um amigo já listado em "Treinando agora" — a Início e
+      `amigo/[id]` assinavam o mesmo canal de presença ao mesmo tempo (a Início não desmonta
+      quando `amigo/[id]` é empilhada por cima) e `supabase.channel()` deduplica por tópico,
+      devolvendo o mesmo canal já `joined` pro segundo assinante (fix: registro compartilhado
+      por tópico em `presence-service.ts`, com o mesmo padrão aplicado por precaução em
+      `session-broadcast-service.ts`, onde o mesmo cenário não crashava mas causava starvation
+      silenciosa de `metrics`/`state`). Reexecutar o checklist de campo do zero antes de marcar
+      este item como feito._
 
 ---
 

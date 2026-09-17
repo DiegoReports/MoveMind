@@ -41,6 +41,19 @@ export const DEFAULT_AUTO_TRAVA_TIMEOUT_MS = 30_000;
  * `DEFAULT_AUTO_TRAVA_TIMEOUT_MS`. */
 export const DEFAULT_AUTO_PAUSA_TIMEOUT_MS = 6_000;
 
+/**
+ * Janela de "aquecimento" do GPS ao entrar em "ativa" (mount, RETOMAR, DESTRAVAR_HOLD_COMPLETO):
+ * enquanto ela não passa, um sinal "parado" (`onStillnessChange(true)`) não arma o timer de
+ * auto-pausa, mesmo que `metrics-service.ts` já esteja reportando "parado" (bug de campo: em
+ * Android real, as primeiras amostras de `watchPositionAsync` costumam vir com
+ * `coords.speed === null` — que `metrics-service.ts` trata, corretamente e de propósito, como
+ * "parado" — mesmo com o usuário já se movendo, porque o GPS ainda não tem um fix com Doppler
+ * suficiente pra calcular velocidade). Não altera o contrato de `metrics-service.ts` (que
+ * continua conservador de propósito para sinal perdido no MEIO da sessão) — só atrasa quando o
+ * hook passa a AGIR sobre esse sinal.
+ */
+export const DEFAULT_AUTO_PAUSA_WARMUP_MS = 10_000;
+
 /** Quanto tempo pausada até o lembrete de pausa longa perguntar se quer encerrar (T023, plan
  * §5 "10min") — nunca encerra sozinho, só liga a flag `lembretePausaLongaAtivo`. */
 export const DEFAULT_PAUSA_LONGA_LEMBRETE_MS = 600_000;
@@ -51,6 +64,7 @@ export const DEFAULT_PAUSA_LONGA_LEMBRETE_MS = 600_000;
 export interface UseLiveSessionOptions {
   readonly autoTravaTimeoutMs?: number;
   readonly autoPausaTimeoutMs?: number;
+  readonly autoPausaWarmupMs?: number;
   readonly pausaLongaLembreteMs?: number;
   /** Id da sessão (T026 gera no cliente) e modalidade escolhida — sem os dois, T025 não tenta
    * persistir ao encerrar (plumbing incompleto é no-op seguro, não um erro). */
@@ -94,6 +108,7 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
   const {
     autoTravaTimeoutMs = DEFAULT_AUTO_TRAVA_TIMEOUT_MS,
     autoPausaTimeoutMs = DEFAULT_AUTO_PAUSA_TIMEOUT_MS,
+    autoPausaWarmupMs = DEFAULT_AUTO_PAUSA_WARMUP_MS,
     pausaLongaLembreteMs = DEFAULT_PAUSA_LONGA_LEMBRETE_MS,
     id,
     activityType,
@@ -168,6 +183,13 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     }, autoTravaTimeoutMs);
   }, [autoTravaTimeoutMs, limparTimerAutoTrava]);
 
+  // Marca quando a sessão entrou em "ativa" pela última vez — usado por `handleStillnessChange`
+  // (abaixo) pra dar uma janela de aquecimento ao GPS (T023 fix). Vive no mesmo efeito da
+  // auto-trava de propósito: os gatilhos que importam pro aquecimento (mount, RETOMAR,
+  // DESTRAVAR_HOLD_COMPLETO) são exatamente os mesmos que já fazem esse efeito reagendar a
+  // auto-trava — não precisa de um segundo efeito.
+  const ativaEnteredAtRef = useRef<number | null>(null);
+
   // Só depende de `state.status` (não de cada toque) — reagenda ao entrar em "ativa" (mount,
   // RETOMAR, DESTRAVAR_HOLD_COMPLETO) e cancela ao sair. `registrarInteracao` reinicia a
   // contagem por fora, sem passar por aqui, por isso não precisa entrar nas deps.
@@ -176,6 +198,7 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
       limparTimerAutoTrava();
       return;
     }
+    ativaEnteredAtRef.current = Date.now();
     agendarAutoTrava();
     return limparTimerAutoTrava;
   }, [state.status, agendarAutoTrava, limparTimerAutoTrava]);
@@ -206,6 +229,17 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     (isStopped: boolean) => {
       if (statusRef.current !== 'ativa') return;
 
+      // Janela de aquecimento do GPS (T023 fix, bug de campo): as primeiras amostras de uma
+      // sessão real em Android costumam vir sem leitura de velocidade confiável, o que
+      // `metrics-service.ts` reporta como "parado" de propósito (conservador) — mas ainda não é
+      // um sinal confiável de que o atleta está realmente parado. Ignora esse sinal até a janela
+      // passar, sem alterar o timer (ele simplesmente nunca é armado por um sinal "de dentro" do
+      // aquecimento).
+      const enteredAt = ativaEnteredAtRef.current;
+      if (enteredAt !== null && Date.now() - enteredAt < autoPausaWarmupMs) {
+        return;
+      }
+
       if (!isStopped) {
         limparTimerAutoPausa();
         return;
@@ -217,7 +251,7 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
         }, autoPausaTimeoutMs);
       }
     },
-    [autoPausaTimeoutMs, limparTimerAutoPausa],
+    [autoPausaTimeoutMs, autoPausaWarmupMs, limparTimerAutoPausa],
   );
 
   // Rede de segurança: cancela o timer de auto-pausa pendente ao sair de "ativa" por qualquer

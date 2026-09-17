@@ -11,6 +11,7 @@ import {
   GAP_THRESHOLD_MS,
   getMetrics,
   haversineDistanceMeters,
+  MIN_DISTANCE_METERS_FOR_PACE,
   type LocationSample,
   type MetricsBuffer,
   type MetricsSample,
@@ -84,6 +85,40 @@ describe('getMetrics', () => {
       lastAccumulatingSample: null,
     };
     expect(getMetrics(buffer).paceSecondsPerKm).toBeNull();
+  });
+
+  it('ritmo é nulo abaixo do piso mínimo de distância (bug de campo: jitter de GPS no início da sessão gera um ritmo astronômico)', () => {
+    // Duas leituras de GPS bem próximas em tempo, antes do GPS "assentar", podem ter um jitter
+    // Haversine de poucos milímetros/centímetros — positivo, mas ínfimo. Sem o piso, isso passa
+    // pelo guard `distanceMeters > 0` e gera uma divisão quase por zero (relatado em campo como
+    // "157997:33 /km").
+    const buffer: MetricsBuffer = {
+      samples: [],
+      distanceMeters: 0.5,
+      durationSeconds: 120,
+      lastAccumulatingSample: null,
+    };
+    expect(getMetrics(buffer).paceSecondsPerKm).toBeNull();
+  });
+
+  it('ritmo é calculado normalmente exatamente no piso mínimo de distância (limite inclusivo)', () => {
+    const buffer: MetricsBuffer = {
+      samples: [],
+      distanceMeters: MIN_DISTANCE_METERS_FOR_PACE,
+      durationSeconds: 60,
+      lastAccumulatingSample: null,
+    };
+    expect(getMetrics(buffer).paceSecondsPerKm).toBe(6000);
+  });
+
+  it('ritmo é calculado normalmente logo acima do piso mínimo de distância', () => {
+    const buffer: MetricsBuffer = {
+      samples: [],
+      distanceMeters: MIN_DISTANCE_METERS_FOR_PACE + 0.5,
+      durationSeconds: 63,
+      lastAccumulatingSample: null,
+    };
+    expect(getMetrics(buffer).paceSecondsPerKm).toBeCloseTo(6000, 0);
   });
 });
 

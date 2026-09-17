@@ -79,27 +79,85 @@ export interface FriendPresenceHandle {
   readonly stop: () => void;
 }
 
+interface FriendPresenceRegistryEntry {
+  readonly channel: ReturnType<typeof supabase.channel>;
+  readonly listeners: Set<(payload: PresencePayload | null) => void>;
+}
+
+/**
+ * Registro compartilhado por tópico (module-level) — corrige um crash de campo (T043): dois
+ * observadores independentes do MESMO amigo (ex.: a lista "Treinando agora" da Início e a tela
+ * `amigo/[id]`, que ficam montadas ao mesmo tempo — `(tabs)` não desmonta quando `amigo/[id]` é
+ * empilhada por cima, ver `_layout.tsx`) chamavam `watchFriendPresence` pro MESMO
+ * `presence:user:{friendId}`. `supabase.channel(topic)` deduplica por tópico e devolve o MESMO
+ * objeto de canal pro segundo call-site — que então tentava `.on('presence', ...)` num canal já
+ * `joined`, e a lib lança "cannot add `presence` callbacks for ... after `subscribe()`". Com o
+ * registro, múltiplos observadores do mesmo tópico dividem UMA única assinatura real.
+ */
+const friendPresenceRegistry = new Map<string, FriendPresenceRegistryEntry>();
+
+/**
+ * Só para testes — limpa o registro sem chamar `removeChannel` nos canais que sobraram.
+ * Necessário porque o registro é estado de módulo e o Jest não reseta módulos entre `it`s
+ * neste projeto; sem isto, um teste que não chama `stop()` vaza sua entrada pro próximo teste
+ * que reusar o mesmo `friendId`/tópico. Nunca chamado em código de produção.
+ */
+export function __resetFriendPresenceRegistryForTests(): void {
+  friendPresenceRegistry.clear();
+}
+
+function currentFriendPayload(
+  channel: ReturnType<typeof supabase.channel>,
+): PresencePayload | null {
+  const state = channel.presenceState<PresencePayload>();
+  const [primeiraEntrada] = Object.values(state).flat();
+  return primeiraEntrada ?? null;
+}
+
 /** Observa se UM amigo está transmitindo presença — `onChange(null)` quando ele não está (saiu
- * ou nunca entrou). Quem observa nunca faz `track()`, só lê (`stop()` não precisa de `untrack`). */
+ * ou nunca entrou). Quem observa nunca faz `track()`, só lê (`stop()` não precisa de `untrack`).
+ * Múltiplos observadores do mesmo `friendId` dividem uma única assinatura real (ver
+ * `friendPresenceRegistry` acima) — cada um só é removido quando o último `stop()` dele mesmo. */
 export function watchFriendPresence(
   friendId: string,
   onChange: (payload: PresencePayload | null) => void,
 ): FriendPresenceHandle {
-  const channel = supabase.channel(presenceChannelName(friendId), {
-    config: { presence: { enabled: true } },
-  });
+  const topic = presenceChannelName(friendId);
+  let entry = friendPresenceRegistry.get(topic);
 
-  function handleSync() {
-    const state = channel.presenceState<PresencePayload>();
-    const [primeiraEntrada] = Object.values(state).flat();
-    onChange(primeiraEntrada ?? null);
+  if (!entry) {
+    const channel = supabase.channel(topic, { config: { presence: { enabled: true } } });
+    const newEntry: FriendPresenceRegistryEntry = { channel, listeners: new Set() };
+    friendPresenceRegistry.set(topic, newEntry);
+    entry = newEntry;
+
+    channel
+      .on('presence', { event: 'sync' }, () => {
+        const payload = currentFriendPayload(channel);
+        newEntry.listeners.forEach((listener) => listener(payload));
+      })
+      .subscribe();
   }
 
-  channel.on('presence', { event: 'sync' }, handleSync).subscribe();
+  entry.listeners.add(onChange);
+
+  // Observador tardio: se já sabemos o estado atual (um `sync` já rolou pra outro observador
+  // deste mesmo tópico), entrega direto — sem isso, ficaria preso até o próximo `sync` do
+  // servidor, que pode nunca chegar se o amigo não mudar de estado.
+  const alreadyKnownPayload = currentFriendPayload(entry.channel);
+  if (alreadyKnownPayload !== null) {
+    onChange(alreadyKnownPayload);
+  }
 
   return {
     stop: () => {
-      void supabase.removeChannel(channel);
+      const registryEntry = friendPresenceRegistry.get(topic);
+      if (!registryEntry) return;
+      registryEntry.listeners.delete(onChange);
+      if (registryEntry.listeners.size === 0) {
+        friendPresenceRegistry.delete(topic);
+        void supabase.removeChannel(registryEntry.channel);
+      }
     },
   };
 }

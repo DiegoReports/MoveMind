@@ -66,30 +66,80 @@ export interface WatchSessionBroadcastHandle {
   readonly stop: () => void;
 }
 
+interface SessionBroadcastRegistryEntry {
+  readonly channel: ReturnType<typeof supabase.channel>;
+  readonly listeners: Set<WatchSessionBroadcastEvents>;
+}
+
+/**
+ * Registro compartilhado por tópico (module-level) — mesma correção de campo (T043) aplicada em
+ * `presence-service.ts#friendPresenceRegistry`, adaptada aqui. Diferente de presence, dois
+ * observadores independentes do MESMO `sessionId` não CRASHAM (o guard de `.on()` da lib só
+ * cobre `presence`/`postgres_changes`, não `broadcast`) — mas o bug real é mais sutil: como
+ * `removeChannel()` derruba o canal de verdade, quem chamasse `stop()` primeiro derrubava o
+ * canal por baixo do outro observador, que ficava com uma referência morta e parava de receber
+ * `metrics`/`state` silenciosamente (sem erro, sem log). Com o registro, o canal só é removido
+ * quando o último observador chama `stop()`.
+ */
+const sessionBroadcastRegistry = new Map<string, SessionBroadcastRegistryEntry>();
+
+/**
+ * Só para testes — limpa o registro sem chamar `removeChannel` nos canais que sobraram (mesmo
+ * motivo/padrão de `presence-service.ts#__resetFriendPresenceRegistryForTests`). Nunca chamado
+ * em código de produção.
+ */
+export function __resetSessionBroadcastRegistryForTests(): void {
+  sessionBroadcastRegistry.clear();
+}
+
 /**
  * Observa o canal da sessão de um amigo (T034) — nunca `send()`, só escuta. Não espera
  * `SUBSCRIBED` antes de devolver o handle (diferente de `startSessionBroadcast`): quem assiste
  * não tem nada pra fazer "depois de assinar" (não faz `send()` na sequência), só recebe o que
- * chegar; falhar em assinar já se resolve sozinho (nenhum evento chega).
+ * chegar; falhar em assinar já se resolve sozinho (nenhum evento chega). Múltiplos observadores
+ * do mesmo `sessionId` dividem uma única assinatura real (ver `sessionBroadcastRegistry` acima)
+ * — sem replay: um observador tardio só recebe eventos futuros, nunca os que já passaram
+ * (broadcast não tem um estado consultável tipo `presenceState()` pra repetir de forma
+ * confiável — best-effort, mesmo contrato já documentado no topo deste arquivo).
  */
 export function watchSessionBroadcast(
   sessionId: string,
   events: WatchSessionBroadcastEvents,
 ): WatchSessionBroadcastHandle {
-  const channel = supabase.channel(sessionChannelName(sessionId), privateChannelOptions());
+  const topic = sessionChannelName(sessionId);
+  let entry = sessionBroadcastRegistry.get(topic);
 
-  channel
-    .on('broadcast', { event: 'metrics' }, ({ payload }: { payload: SessionMetrics }) => {
-      events.onMetrics(payload);
-    })
-    .on('broadcast', { event: 'state' }, ({ payload }: { payload: { status: SessionStatus } }) => {
-      events.onState(payload.status);
-    })
-    .subscribe();
+  if (!entry) {
+    const channel = supabase.channel(topic, privateChannelOptions());
+    const newEntry: SessionBroadcastRegistryEntry = { channel, listeners: new Set() };
+    sessionBroadcastRegistry.set(topic, newEntry);
+    entry = newEntry;
+
+    channel
+      .on('broadcast', { event: 'metrics' }, ({ payload }: { payload: SessionMetrics }) => {
+        newEntry.listeners.forEach((listener) => listener.onMetrics(payload));
+      })
+      .on(
+        'broadcast',
+        { event: 'state' },
+        ({ payload }: { payload: { status: SessionStatus } }) => {
+          newEntry.listeners.forEach((listener) => listener.onState(payload.status));
+        },
+      )
+      .subscribe();
+  }
+
+  entry.listeners.add(events);
 
   return {
     stop: () => {
-      void supabase.removeChannel(channel);
+      const registryEntry = sessionBroadcastRegistry.get(topic);
+      if (!registryEntry) return;
+      registryEntry.listeners.delete(events);
+      if (registryEntry.listeners.size === 0) {
+        sessionBroadcastRegistry.delete(topic);
+        void supabase.removeChannel(registryEntry.channel);
+      }
     },
   };
 }

@@ -39,6 +39,16 @@ export interface MetricsBuffer {
  */
 export const GAP_THRESHOLD_MS = 10_000;
 
+/**
+ * Abaixo desta distância acumulada, o ritmo fica `null` em vez de calculado (bug de campo:
+ * duas leituras de GPS bem próximas em tempo, antes do GPS "assentar" no início da sessão,
+ * podem ter um jitter Haversine de poucos milímetros/centímetros — positivo, mas ínfimo. Sem
+ * este piso, isso passa pelo guard de "distância > 0" e gera uma divisão quase por zero
+ * (observado em campo como um ritmo de "157997:33 /km"). 10m é conservador o bastante pra não
+ * atrasar a exibição do ritmo real por muito tempo numa corrida/caminhada normal.
+ */
+export const MIN_DISTANCE_METERS_FOR_PACE = 10;
+
 const EARTH_RADIUS_METERS = 6_371_000;
 
 function toRadians(degrees: number): number {
@@ -114,7 +124,10 @@ export function addSample(buffer: MetricsBuffer, sample: MetricsSample): Metrics
 
 export function getMetrics(buffer: MetricsBuffer): SessionMetrics {
   const { distanceMeters, durationSeconds } = buffer;
-  const paceSecondsPerKm = distanceMeters > 0 ? durationSeconds / (distanceMeters / 1000) : null;
+  const paceSecondsPerKm =
+    distanceMeters >= MIN_DISTANCE_METERS_FOR_PACE
+      ? durationSeconds / (distanceMeters / 1000)
+      : null;
   return { distanceMeters, durationSeconds, paceSecondsPerKm };
 }
 
