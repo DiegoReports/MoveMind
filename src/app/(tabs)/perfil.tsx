@@ -3,12 +3,14 @@ import { Text, View } from 'react-native';
 
 import { PressableOpacity } from '@/components/pressable-opacity';
 import { useAuthSession } from '@/features/auth/use-auth-session';
+import { useSignOut } from '@/features/auth/use-sign-out';
 import { borderWidth, textStyle, useTheme } from '@/theme';
 
 export default function PerfilScreen() {
   const { theme } = useTheme();
   const { session } = useAuthSession();
   const userId = session?.user.id;
+  const { signingOut, error: signOutError, confirmSignOut } = useSignOut();
 
   return (
     <View
@@ -63,6 +65,35 @@ export default function PerfilScreen() {
       >
         <Text style={[textStyle(theme, 'button'), { color: theme.colors.ink }]}>Configurações</Text>
       </PressableOpacity>
+
+      <PressableOpacity
+        onPress={confirmSignOut}
+        disabled={signingOut}
+        accessibilityRole="button"
+        accessibilityLabel="Sair da conta"
+        accessibilityState={{ disabled: signingOut }}
+        style={{
+          borderRadius: theme.radii.md,
+          borderWidth: borderWidth(theme),
+          borderColor: theme.colors.danger,
+          paddingVertical: theme.spacing.sm,
+          paddingHorizontal: theme.spacing.lg,
+          opacity: signingOut ? 0.6 : 1,
+        }}
+      >
+        <Text style={[textStyle(theme, 'button'), { color: theme.colors.danger }]}>
+          {signingOut ? 'Saindo…' : 'Sair da conta'}
+        </Text>
+      </PressableOpacity>
+
+      {signOutError ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
+        >
+          {signOutError}
+        </Text>
+      ) : null}
     </View>
   );
 }

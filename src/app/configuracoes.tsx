@@ -6,6 +6,7 @@ import { ScrollView, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { PressableOpacity } from '@/components/pressable-opacity';
+import { useSignOut } from '@/features/auth/use-sign-out';
 import { DEFAULT_SESSION_SETTINGS } from '@/features/session/session-settings-storage';
 import { useSessionSettings } from '@/features/session/session-settings-provider';
 import { borderWidth, textStyle, useTheme } from '@/theme';
@@ -95,6 +96,7 @@ export default function ConfiguracoesScreen() {
   const { theme } = useTheme();
   const insets = useSafeAreaInsets();
   const { settings, setSettings } = useSessionSettings();
+  const { signingOut, error: signOutError, confirmSignOut } = useSignOut();
 
   return (
     <ScrollView
@@ -178,6 +180,36 @@ export default function ConfiguracoesScreen() {
       >
         <Text style={[textStyle(theme, 'button'), { color: theme.colors.onAccent }]}>Voltar</Text>
       </PressableOpacity>
+
+      <PressableOpacity
+        onPress={confirmSignOut}
+        disabled={signingOut}
+        accessibilityRole="button"
+        accessibilityLabel="Sair da conta"
+        accessibilityState={{ disabled: signingOut }}
+        style={{
+          width: '100%',
+          minHeight: theme.spacing['5xl'],
+          alignItems: 'center',
+          justifyContent: 'center',
+          borderRadius: theme.radii.md,
+          backgroundColor: theme.colors.danger,
+          opacity: signingOut ? 0.6 : 1,
+        }}
+      >
+        <Text style={[textStyle(theme, 'button'), { color: theme.colors.onDanger }]}>
+          {signingOut ? 'Saindo…' : 'Sair da conta'}
+        </Text>
+      </PressableOpacity>
+
+      {signOutError ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
+        >
+          {signOutError}
+        </Text>
+      ) : null}
     </ScrollView>
   );
 }
