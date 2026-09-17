@@ -992,7 +992,7 @@ describe('useLiveSession', () => {
       );
     });
 
-    it('erro no upsert não derruba o estado local da sessão (best-effort)', async () => {
+    it('erro no upsert não derruba o estado local da sessão (best-effort), mas fica exposto em sessionRowError', async () => {
       mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
       mockUpsertLiveSessionState.mockRejectedValueOnce(new Error('sem rede'));
 
@@ -1006,11 +1006,45 @@ describe('useLiveSession', () => {
         ),
       );
       expect(result.current.state.status).toBe('ativa');
+      await waitFor(() => expect(result.current.sessionRowError).toBe('sem rede'));
 
       await act(async () => {
         result.current.pausar();
       });
       expect(result.current.state.status).toBe('pausada');
+    });
+
+    it('sessionRowError começa null e permanece null quando o upsert dá certo', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+
+      expect(result.current.sessionRowError).toBeNull();
+      await waitFor(() => expect(mockUpsertLiveSessionState).toHaveBeenCalled());
+      expect(result.current.sessionRowError).toBeNull();
+    });
+
+    it('uma tentativa seguinte bem-sucedida limpa um sessionRowError anterior (recuperação)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockUpsertLiveSessionState.mockRejectedValueOnce(new Error('sem rede'));
+
+      const { result } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await waitFor(() => expect(result.current.sessionRowError).toBe('sem rede'));
+
+      await act(async () => {
+        result.current.pausar();
+      });
+
+      await waitFor(() =>
+        expect(mockUpsertLiveSessionState).toHaveBeenCalledWith(
+          expect.objectContaining({ status: 'pausada' }),
+        ),
+      );
+      await waitFor(() => expect(result.current.sessionRowError).toBeNull());
     });
   });
 
@@ -1214,11 +1248,70 @@ describe('useLiveSession', () => {
       const { unmount } = await renderHook(() =>
         useLiveSession({ id: 'session-1', activityType: 'corrida' }),
       );
+      // Espera o `subscribe` (via startSessionBroadcast) já ter sido disparado — este teste quer
+      // desmontar enquanto ELE está pendente, não enquanto o upsert de `sessions` (que agora o
+      // antecede) ainda está pendente.
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+
       await unmount();
 
       resolveStart?.(handle);
 
       await waitFor(() => expect(handle.stop).toHaveBeenCalledTimes(1));
+    });
+
+    it('espera a linha de `sessions` existir (upsertLiveSessionState) antes de assinar o canal da sessão', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      let resolveUpsert: (() => void) | undefined;
+      // Sem `.mockReset()`: o efeito de upsert roda mais de uma vez por montagem (o próprio
+      // hook despacha INICIAR no mount, mudando `state.status` — nova rodada do efeito). Só a
+      // PRIMEIRA chamada precisa ficar pendente pra este teste; as demais caem no
+      // `mockResolvedValue(undefined)` padrão do `beforeEach` do arquivo.
+      mockUpsertLiveSessionState.mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveUpsert = resolve;
+        }),
+      );
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+
+      expect(mockStartSessionBroadcast).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveUpsert?.();
+      });
+
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+    });
+
+    it('mesmo se o upsert de `sessions` falhar, assina o canal da sessão do mesmo jeito (best-effort)', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockUpsertLiveSessionState.mockRejectedValueOnce(new Error('sem rede'));
+
+      await renderHook(() => useLiveSession({ id: 'session-1', activityType: 'corrida' }));
+
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+    });
+
+    it('sem id/activityType (upsert nunca roda), assina o canal da sessão imediatamente do mesmo jeito', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+
+      await renderHook(() => useLiveSession({ id: 'session-1' })); // sem activityType
+
+      expect(mockUpsertLiveSessionState).not.toHaveBeenCalled();
+      await waitFor(() => expect(mockStartSessionBroadcast).toHaveBeenCalledTimes(1));
+    });
+
+    it('desmontar enquanto ainda espera o upsert inicial nunca chega a assinar o canal da sessão', async () => {
+      mockStartMetricsService.mockResolvedValueOnce(metricsHandle());
+      mockUpsertLiveSessionState.mockReturnValueOnce(new Promise(() => {})); // nunca resolve
+
+      const { unmount } = await renderHook(() =>
+        useLiveSession({ id: 'session-1', activityType: 'corrida' }),
+      );
+      await unmount();
+
+      expect(mockStartSessionBroadcast).not.toHaveBeenCalled();
     });
 
     it('T044: onResubscribed reenvia o status/métricas ATUAIS (não os de quando o canal assinou)', async () => {

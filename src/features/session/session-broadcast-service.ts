@@ -60,6 +60,14 @@ export interface StartSessionBroadcastEvents {
 export interface WatchSessionBroadcastEvents {
   readonly onMetrics: (metrics: SessionMetrics) => void;
   readonly onState: (status: SessionStatus) => void;
+  /**
+   * T047 (bug de campo) — status da assinatura do canal (`SUBSCRIBED`/`CHANNEL_ERROR`/
+   * `TIMED_OUT`/`CLOSED`). Antes, `watchSessionBroadcast` não tinha NENHUM jeito de saber se a
+   * assinatura de quem observa funcionou — só falhar em silêncio se não desse certo. Um
+   * observador que entra DEPOIS do canal já ter assinado recebe o último status conhecido na
+   * hora (mesmo espírito do fan-out de `onMetrics`/`onState`).
+   */
+  readonly onSubscribed?: (status: string, error?: Error) => void;
 }
 
 export interface WatchSessionBroadcastHandle {
@@ -69,6 +77,10 @@ export interface WatchSessionBroadcastHandle {
 interface SessionBroadcastRegistryEntry {
   readonly channel: ReturnType<typeof supabase.channel>;
   readonly listeners: Set<WatchSessionBroadcastEvents>;
+  /** Último status de assinatura conhecido (T047) — `null` até o primeiro `subscribe()`
+   * responder. Replicado pra observadores que entram depois (ver `watchSessionBroadcast`). */
+  lastStatus: string | null;
+  lastError: Error | undefined;
 }
 
 /**
@@ -111,7 +123,12 @@ export function watchSessionBroadcast(
 
   if (!entry) {
     const channel = supabase.channel(topic, privateChannelOptions());
-    const newEntry: SessionBroadcastRegistryEntry = { channel, listeners: new Set() };
+    const newEntry: SessionBroadcastRegistryEntry = {
+      channel,
+      listeners: new Set(),
+      lastStatus: null,
+      lastError: undefined,
+    };
     sessionBroadcastRegistry.set(topic, newEntry);
     entry = newEntry;
 
@@ -126,10 +143,20 @@ export function watchSessionBroadcast(
           newEntry.listeners.forEach((listener) => listener.onState(payload.status));
         },
       )
-      .subscribe();
+      .subscribe((status: string, error?: Error) => {
+        newEntry.lastStatus = status;
+        newEntry.lastError = error;
+        newEntry.listeners.forEach((listener) => listener.onSubscribed?.(status, error));
+      });
   }
 
   entry.listeners.add(events);
+  // Observador tardio: se o canal já respondeu (SUBSCRIBED ou erro), entrega o último status
+  // conhecido direto — sem isso, ficaria sem informação nenhuma até o canal mudar de status de
+  // novo (o que pode nunca acontecer, ex.: já está SUBSCRIBED e estável).
+  if (entry.lastStatus !== null) {
+    events.onSubscribed?.(entry.lastStatus, entry.lastError);
+  }
 
   return {
     stop: () => {

@@ -18,7 +18,7 @@ beforeEach(() => {
   __resetSessionBroadcastRegistryForTests();
 });
 
-type SubscribeCallback = (status: string) => void;
+type SubscribeCallback = (status: string, error?: Error) => void;
 type BroadcastEventCallback = (message: { payload: unknown }) => void;
 
 interface MockChannel {
@@ -331,5 +331,65 @@ describe('watchSessionBroadcast', () => {
     const metricsNovas = { distanceMeters: 60, durationSeconds: 36, paceSecondsPerKm: 600 };
     channel._broadcastHandlers.get('metrics')?.({ payload: metricsNovas });
     expect(onMetricsB).toHaveBeenCalledWith(metricsNovas);
+  });
+
+  describe('onSubscribed (T047 — bug de campo: sem isto, era impossível saber se a assinatura de quem observa funcionou)', () => {
+    it('repassa SUBSCRIBED via onSubscribed', () => {
+      const onSubscribed = jest.fn();
+      watchSessionBroadcast('session-1', {
+        onMetrics: jest.fn(),
+        onState: jest.fn(),
+        onSubscribed,
+      });
+
+      channel._subscribeCallback?.('SUBSCRIBED');
+
+      expect(onSubscribed).toHaveBeenCalledWith('SUBSCRIBED', undefined);
+    });
+
+    it('repassa CHANNEL_ERROR/TIMED_OUT com o erro via onSubscribed', () => {
+      const onSubscribed = jest.fn();
+      watchSessionBroadcast('session-1', {
+        onMetrics: jest.fn(),
+        onState: jest.fn(),
+        onSubscribed,
+      });
+
+      const erro = new Error('negado pela RLS');
+      channel._subscribeCallback?.('CHANNEL_ERROR', erro);
+
+      expect(onSubscribed).toHaveBeenCalledWith('CHANNEL_ERROR', erro);
+    });
+
+    it('sem events.onSubscribed, nada lança erro', () => {
+      watchSessionBroadcast('session-1', { onMetrics: jest.fn(), onState: jest.fn() });
+
+      expect(() => channel._subscribeCallback?.('SUBSCRIBED')).not.toThrow();
+    });
+
+    it('um observador que entra DEPOIS do canal já estar SUBSCRIBED recebe o status na hora, sem esperar outro evento', () => {
+      watchSessionBroadcast('session-1', { onMetrics: jest.fn(), onState: jest.fn() });
+      channel._subscribeCallback?.('SUBSCRIBED');
+
+      const onSubscribedTardio = jest.fn();
+      watchSessionBroadcast('session-1', {
+        onMetrics: jest.fn(),
+        onState: jest.fn(),
+        onSubscribed: onSubscribedTardio,
+      });
+
+      expect(onSubscribedTardio).toHaveBeenCalledWith('SUBSCRIBED', undefined);
+    });
+
+    it('um observador que entra antes de QUALQUER resposta do canal não recebe onSubscribed até ela chegar', () => {
+      const onSubscribedCedo = jest.fn();
+      watchSessionBroadcast('session-1', {
+        onMetrics: jest.fn(),
+        onState: jest.fn(),
+        onSubscribed: onSubscribedCedo,
+      });
+
+      expect(onSubscribedCedo).not.toHaveBeenCalled();
+    });
   });
 });

@@ -81,6 +81,12 @@ export interface UseLiveSessionResult {
   /** Erro ao persistir a sessão em `sessions` (T025) — best-effort: a sessão já terminou
    * (`state.status === 'encerrada'`) mesmo se a gravação falhar (ex.: sem rede). */
   readonly persistError: string | null;
+  /** Erro ao manter a linha "viva" em `sessions` durante o treino (`upsertLiveSessionState`,
+   * T044) — best-effort: a sessão local continua funcionando mesmo se isso falhar, mas SEM essa
+   * linha a RLS/Realtime Authorization do canal `session:{id}` e a RLS de incentivos rejeitam
+   * tudo (ver comentário no efeito correspondente). Bug de campo (T047): esse erro era
+   * descartado em silêncio — nunca chegava a esta tela nem à do amigo que observa. */
+  readonly sessionRowError: string | null;
   readonly iniciar: () => void;
   readonly pausar: () => void;
   readonly retomar: () => void;
@@ -118,6 +124,7 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
   const [metrics, setMetrics] = useState<SessionMetrics>(METRICAS_INICIAIS);
   const [metricsError, setMetricsError] = useState<string | null>(null);
   const [persistError, setPersistError] = useState<string | null>(null);
+  const [sessionRowError, setSessionRowError] = useState<string | null>(null);
   const [incentiveQueue, dispatchIncentiveQueue] = useReducer(
     incentiveQueueReducer,
     undefined,
@@ -317,16 +324,33 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
   // cada mudança de status, não só ao encerrar (persistSession, acima). Achado durante a
   // implementação: sem uma linha viva em `sessions`, a RLS/Realtime Authorization do canal
   // `session:{id}` (metrics/state) e a RLS de incentivos rejeitam TUDO — ambas exigem que já
-  // exista essa linha (a de incentivos exige `state = 'ativa'`). Posicionado antes dos efeitos de
-  // presença/broadcast abaixo para que a linha tenda a existir antes deles tentarem — mas os três
-  // são best-effort/assíncronos, então uma corrida residual na primeira renderização é aceitável
-  // (o broadcast simplesmente falha silenciosamente dessa vez; a UI não trava por causa disso).
+  // exista essa linha (a de incentivos exige `state = 'ativa'`).
+  //
+  // T047 (bug de campo) — a corrida com o efeito de broadcast abaixo era só "considerada
+  // aceitável" (comentário antigo), mas não havia NENHUM retry se ela desse errado: o efeito de
+  // broadcast só tenta assinar uma vez, então se a linha de `sessions` ainda não existisse
+  // naquele instante, quem observa a sessão (`amigo/[id].tsx`) ficava preso em "Conectando…"
+  // pro resto do treino, sem erro nenhum (negação de RLS em Realtime Authorization é silenciosa).
+  // `sessionRowReadyRef` guarda a Promise da PRIMEIRA tentativa (sempre resolvida, nunca
+  // rejeitada) — o efeito de broadcast espera por ela antes de sequer assinar o canal.
+  const sessionRowReadyRef = useRef<Promise<void> | null>(null);
+
   useEffect(() => {
     if (!id || !activityType || state.status === 'encerrada') return;
 
-    upsertLiveSessionState({ id, activityType, status: state.status }).catch(() => {
-      // Best-effort — mesmo espírito da presença logo abaixo: falhar aqui não trava o treino.
-    });
+    const tentativa = upsertLiveSessionState({ id, activityType, status: state.status })
+      .then(() => {
+        setSessionRowError(null);
+      })
+      .catch((erro: unknown) => {
+        // Best-effort — mesmo espírito da presença logo abaixo: falhar aqui não trava o treino
+        // localmente, mas agora fica visível (T047) em vez de silencioso.
+        setSessionRowError(erro instanceof Error ? erro.message : String(erro));
+      });
+
+    if (sessionRowReadyRef.current === null) {
+      sessionRowReadyRef.current = tentativa;
+    }
   }, [id, activityType, state.status]);
 
   // Presença "treinando agora" (T030): transmite só enquanto "ativa", com id/activityType
@@ -366,20 +390,30 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     if (!id) return;
 
     let cancelado = false;
+    // T047 — espera a linha de `sessions` existir (ou pelo menos a primeira tentativa ter
+    // terminado, com sucesso ou não) antes de assinar. Sem `id`/`activityType` prontos o efeito
+    // acima nunca roda, então `sessionRowReadyRef.current` fica `null` — nesse caso não há nada
+    // pra esperar, segue direto (mesmo comportamento de antes pro caso "plumbing incompleto").
+    const pronto = sessionRowReadyRef.current ?? Promise.resolve();
 
-    startSessionBroadcast(id, {
-      onIncentive: (payload) => {
-        if (payload.recipientId !== ownUserIdRef.current) return;
-        dispatchIncentiveQueue({ type: 'RECEIVED', incentive: payload, now: Date.now() });
-      },
-      // T044 — o broadcast do Supabase não tem replay/buffer do servidor: um evento `state`/
-      // `metrics` perdido numa queda de rede só é corrigido reenviando ativamente ao reconectar.
-      onResubscribed: () => {
-        sessionBroadcastRef.current?.sendState(statusRef.current);
-        sessionBroadcastRef.current?.sendMetrics(metricsRef.current);
-      },
-    })
+    pronto
+      .then(() => {
+        if (cancelado) return null;
+        return startSessionBroadcast(id, {
+          onIncentive: (payload) => {
+            if (payload.recipientId !== ownUserIdRef.current) return;
+            dispatchIncentiveQueue({ type: 'RECEIVED', incentive: payload, now: Date.now() });
+          },
+          // T044 — o broadcast do Supabase não tem replay/buffer do servidor: um evento `state`/
+          // `metrics` perdido numa queda de rede só é corrigido reenviando ativamente ao reconectar.
+          onResubscribed: () => {
+            sessionBroadcastRef.current?.sendState(statusRef.current);
+            sessionBroadcastRef.current?.sendMetrics(metricsRef.current);
+          },
+        });
+      })
       .then((iniciado) => {
+        if (!iniciado) return;
         if (cancelado) {
           void iniciado.stop();
           return;
@@ -457,6 +491,7 @@ export function useLiveSession(options: UseLiveSessionOptions = {}): UseLiveSess
     metrics,
     metricsError,
     persistError,
+    sessionRowError,
     iniciar,
     pausar,
     retomar,

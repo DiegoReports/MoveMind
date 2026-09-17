@@ -177,6 +177,7 @@ export default function SessaoScreen() {
     metrics,
     metricsError,
     persistError,
+    sessionRowError,
     pausar,
     retomar,
     travar,
@@ -429,6 +430,14 @@ export default function SessaoScreen() {
               style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
             >
               {`Aviso: não foi possível salvar a sessão (${persistError})`}
+            </Text>
+          ) : null}
+          {sessionRowError ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
+            >
+              {`Aviso: talvez seus amigos não estejam recebendo suas atualizações ao vivo (${sessionRowError})`}
             </Text>
           ) : null}
 

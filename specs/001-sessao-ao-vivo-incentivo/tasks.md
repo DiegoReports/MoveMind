@@ -235,6 +235,29 @@ recipientId, type, payload})`: insert em `incentives` (RLS já valida sessão at
       desligando durante o treino — métricas não se perdem, UI se recupera com elegância.
       iPhone real (mais adiante, constitution §2.5) para validar #Bora!/áudio em modo
       silencioso do iOS.
+- [x] **T047** **Corrige tela do amigo travada em "Conectando…"** — achado ao tentar T043 com
+      Android (atleta) + Expo web (observador, só havia 1 aparelho disponível): a tela do amigo
+      saía de "Esperando X começar a treinar" (presença funciona) mas travava indefinidamente
+      antes do primeiro evento `state`/`metrics` do canal `session:{id}`, sem nenhum erro — nem
+      resolvia saindo e reentrando na tela. Causa: negação de RLS em Realtime Authorization é
+      100% silenciosa (canal fica `SUBSCRIBED` normalmente, só a mensagem nunca chega), e havia
+      uma corrida sem retry entre `upsertLiveSessionState` (garante a linha em `sessions` que a
+      RLS exige) e o primeiro `sendState`/`sendMetrics` — se desse errado, ninguém tentava de
+      novo pro resto da sessão. Fix: (1) o broadcast do atleta espera a primeira tentativa de
+      `upsertLiveSessionState` terminar antes de assinar o canal; (2) o erro desse upsert agora
+      aparece na tela do PRÓPRIO atleta (`sessionRowError`, antes descartado em silêncio); (3)
+      `watchSessionBroadcast` ganhou um status de assinatura (`onSubscribed`) exposto como
+      `channelError` em `useFriendSession`, mostrado na tela do amigo; (4) uma dica de "demorando
+      mais que o esperado" (`isTakingTooLong`) cobre o caso em que o canal assina normalmente mas
+      a RLS nega em silêncio — o caso mais provável aqui, já que reentrar na tela não resolveu.
+      _Não é garantia de correção total — sem acesso ao painel do Supabase não deu pra confirmar
+      100% a causa raiz (pode envolver amizade/RLS não descartável por código); o objetivo desta
+      rodada foi fechar a corrida conhecida e parar de falhar em silêncio, pra que o PRÓXIMO
+      teste de campo seja conclusivo. Deixado de fora por decisão consciente: ligar
+      `broadcast: { ack: true }` no canal do atleta pra `channel.send()` reportar falha de
+      verdade — funciona, mas adiciona um round-trip de rede a cada amostra de GPS e só dá pra
+      validar contra o Supabase real, não com teste automatizado (próximo passo se T047 não for
+      suficiente)._
 
 ---
 

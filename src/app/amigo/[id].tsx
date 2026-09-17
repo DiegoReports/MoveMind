@@ -174,7 +174,8 @@ function VoiceRecorderControl({
 export default function AmigoScreen() {
   const { id: friendId } = useLocalSearchParams<{ id: string }>();
   const { theme } = useTheme();
-  const { sessionId, activityType, status, metrics } = useFriendSession(friendId);
+  const { sessionId, activityType, status, metrics, channelError, isTakingTooLong } =
+    useFriendSession(friendId);
 
   const [displayName, setDisplayName] = useState<string | null>(null);
   useEffect(() => {
@@ -256,7 +257,7 @@ export default function AmigoScreen() {
           <View
             accessible
             accessibilityRole="text"
-            accessibilityLabel={`Estado da sessão de ${titulo}: ${status ? statusLabel(status) : 'conectando'}`}
+            accessibilityLabel={`Estado da sessão de ${titulo}: ${channelError ? `não foi possível conectar — ${channelError}` : status ? statusLabel(status) : 'conectando'}`}
             style={{
               alignSelf: 'flex-start',
               borderRadius: theme.radii.full,
@@ -264,13 +265,36 @@ export default function AmigoScreen() {
               paddingHorizontal: theme.spacing.md,
               backgroundColor: theme.colors.surface,
               borderWidth: borderWidth(theme),
-              borderColor: theme.colors.border,
+              borderColor: channelError ? theme.colors.danger : theme.colors.border,
             }}
           >
-            <Text style={[textStyle(theme, 'caption'), { color: theme.colors.inkMuted }]}>
-              {(status ? statusLabel(status) : 'Conectando…').toUpperCase()}
+            <Text
+              style={[
+                textStyle(theme, 'caption'),
+                { color: channelError ? theme.colors.danger : theme.colors.inkMuted },
+              ]}
+            >
+              {(channelError
+                ? 'Não foi possível conectar'
+                : status
+                  ? statusLabel(status)
+                  : 'Conectando…'
+              ).toUpperCase()}
             </Text>
           </View>
+
+          {channelError ? (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[textStyle(theme, 'bodySmall'), { color: theme.colors.danger }]}
+            >
+              {channelError}
+            </Text>
+          ) : isTakingTooLong ? (
+            <Text style={[textStyle(theme, 'bodySmall'), { color: theme.colors.inkMuted }]}>
+              Isso está demorando mais que o esperado.
+            </Text>
+          ) : null}
 
           <ShadowBox
             shadowKey="lg"
