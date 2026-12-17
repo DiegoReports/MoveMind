@@ -1,56 +1,27 @@
-# Welcome to your Expo app 👋
+# MoveMind
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+Sua primeira caminhada já é um treino. O MoveMind é um app para quem quer começar a se movimentar ou retomar o hábito com o apoio de amigos. Na caminhada do bairro, na primeira corrida ou no pedal de fim de semana, você pode receber aquele “bora!” de quem está torcendo por você enquanto treina.
 
-## Get started
+## Como funciona
 
-1. Install dependencies
+1. **Comece no seu ritmo.** Na aba **Início**, escolha sua modalidade e toque em **Iniciar treino**.
+2. **Veja quem está treinando.** Adicione seus amigos e abra **Treinando agora** para acompanhar o treino de quem já começou.
+3. **Mande um incentivo.** Na sessão do seu amigo, grave uma mensagem de voz, escolha um som ou toque em **#Bora!** para mandar um “Bora!” com o nome da pessoa.
 
-   ```bash
-   npm install
-   ```
+## Uma prévia da versão em teste
 
-2. Start the app
+As capturas do Android mostram o registro manual. Ele está em validação para você poder anotar um treino que já fez, como uma caminhada em que esqueceu de abrir o app.
 
-   ```bash
-   npx expo start
-   ```
+| Tema Minimalist                                                                                                                      | Tema Neo                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| <img src="assets/images/readme/atividade-manual-minimalist.png" alt="Formulário de atividade manual no tema Minimalist" width="260"> | <img src="assets/images/readme/atividade-manual-neo.png" alt="Formulário de atividade manual no tema Neo" width="260"> |
 
-In the output, you'll find options to open the app in a
+## Para quem desenvolve
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+O projeto usa Expo, React Native, TypeScript e Supabase.
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+1. Na raiz do repositório, instale as dependências com `npm ci`.
+2. Crie um `.env` a partir de [`.env.example`](.env.example). Preencha `EXPO_PUBLIC_SUPABASE_URL` e `EXPO_PUBLIC_SUPABASE_ANON_KEY` com a URL e a chave pública de um projeto de desenvolvimento com as [migrações do repositório](supabase/migrations/) aplicadas.
+3. Execute `npm start` para abrir o Expo. Use `npm run android` para abrir no Android ou `npm run ios` para abrir no simulador iOS em um Mac.
 
-## Get a fresh project
-
-When you're ready, run:
-
-```bash
-npm run reset-project
-```
-
-This command will move the starter code to the **app-example** directory and create a blank **app** directory where you can start developing.
-
-### Other setup steps
-
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
-
-## Learn more
-
-To learn more about developing your project with Expo, look at the following resources:
-
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
-
-## Join the community
-
-Join our community of developers creating universal apps.
-
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Para as verificações locais, use `npm test` e `npm run lint`.
